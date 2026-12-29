@@ -58,6 +58,17 @@ create table if not exists public.payments (
   created_at  timestamptz not null default now()
 );
 
+create table if not exists public.expenses (
+  id         uuid primary key default gen_random_uuid(),
+  date       date not null default current_date,
+  category   text not null default 'অন্যান্য',
+  amount     numeric not null default 0,
+  season     text not null default '',
+  note       text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.settings (
   id      int primary key default 1 check (id = 1),
   rates   jsonb not null default '{}'::jsonb,
@@ -231,18 +242,19 @@ alter table public.members   enable row level security;
 alter table public.customers enable row level security;
 alter table public.works     enable row level security;
 alter table public.payments  enable row level security;
+alter table public.expenses  enable row level security;
 alter table public.settings  enable row level security;
 
 -- members: সরাসরি table access কারো নয়; শুধু উপরের RPC দিয়ে
 drop policy if exists members_none on public.members;
 create policy members_none on public.members for all using (false) with check (false);
 
--- customers / works / payments: সদস্যরা (Admin/Editor/Reader) সব দেখবেন,
+-- customers / works / payments / expenses: সদস্যরা (Admin/Editor/Reader) সব দেখবেন,
 -- লিখতে পারবেন শুধু Admin/Editor — Reader-এর mutation database-এই বন্ধ
 do $$
 declare t text;
 begin
-  foreach t in array array['customers', 'works', 'payments'] loop
+  foreach t in array array['customers', 'works', 'payments', 'expenses'] loop
     execute format('drop policy if exists %I_select on public.%I', t, t);
     execute format('drop policy if exists %I_insert on public.%I', t, t);
     execute format('drop policy if exists %I_update on public.%I', t, t);
@@ -265,9 +277,10 @@ create policy settings_update on public.settings for update
 grant select, insert, update, delete on public.customers to authenticated;
 grant select, insert, update, delete on public.works to authenticated;
 grant select, insert, update, delete on public.payments to authenticated;
+grant select, insert, update, delete on public.expenses to authenticated;
 grant select, update on public.settings to authenticated;
 -- Reader = সবাই: login ছাড়াই সব হিসাব শুধু দেখা যাবে (edit নয়)
-grant select on public.customers, public.works, public.payments, public.settings to anon;
+grant select on public.customers, public.works, public.payments, public.expenses, public.settings to anon;
 
 -- ---------- Function execute অধিকার ----------
 revoke all on function public.my_role() from public;
