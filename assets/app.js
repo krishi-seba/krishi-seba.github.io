@@ -270,11 +270,23 @@
     if (!list.length) html += '<div class="empty">এখনো কোনো গ্রাহক নেই।</div>';
     html += list.map(function (c) {
       var t = C.customerTotals(c, state.works, state.payments);
-      return '<div class="list-item"><div class="grow">' +
-        '<div class="title">' + esc(c.name) + "</div>" +
-        '<div class="sub">' + esc(c.phone || "") + (c.address ? " • " + esc(c.address) : "") +
+      var due = t.currentDue;
+      var mark = due > 0
+        ? '<span class="badge red">বকেয়া ' + bn(due) + "</span>"
+        : due < 0
+          ? '<span class="badge">উদ্বৃত্ত ' + bn(-due) + "</span>"
+          : '<span class="badge gold">বকেয়া নেই</span>';
+      var call = c.phone
+        ? '<a class="btn small" href="tel:' + esc(c.phone) + '">📞 কল করুন</a>'
+        : '<span class="sub">নম্বর নেই</span>';
+      return '<div class="list-item ' + (due > 0 ? "due-row" : due < 0 ? "surplus-row" : "") + '"><div class="grow">' +
+        '<div class="title">' + esc(c.name) + " " + mark + "</div>" +
+        '<div class="sub">' + esc(c.phone || "") + (c.address ? " • " + esc(c.address) : "") + "</div>" +
+        '<div class="sub">মোট বিল ' + bn(t.totalBill) + " • আদায় (জমা) " + bn(t.totalPaid) +
         " • আগের বকেয়া " + bn(t.openingDue) + "</div></div>" +
-        '<div class="amount due">' + bn(t.currentDue) + '<div class="sub">বর্তমান বকেয়া</div></div>' +
+        '<div class="amount ' + (due > 0 ? "due" : due < 0 ? "surplus" : "") + '">' +
+        bn(Math.abs(due)) + '<div class="sub">' + (due < 0 ? "উদ্বৃত্ত" : "বর্তমান বকেয়া") + "</div></div>" +
+        call +
         '<button class="btn small secondary" data-view="' + esc(c.id) + '">দেখুন</button></div>';
     }).join("") + "</div>";
     app.innerHTML = html;

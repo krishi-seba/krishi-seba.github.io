@@ -51,6 +51,9 @@ input,select,textarea{font-family:inherit;font-size:16px}
 .list-item .sub{color:var(--muted);font-size:13px}
 .amount{font-weight:700;white-space:nowrap}
 .amount.due{color:var(--red)}
+.amount.surplus{color:var(--green)}
+.list-item.due-row{border-left:5px solid var(--red);background:var(--red-soft)}
+.list-item.surplus-row{border-left:5px solid var(--green);background:var(--green-soft)}
 .empty{text-align:center;color:var(--muted);padding:26px 10px}
 .search{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;margin-bottom:12px}
 label.field{display:block;margin-bottom:12px}
