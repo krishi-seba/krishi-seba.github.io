@@ -14,12 +14,54 @@
     role: null,          // Admin | Editor | Reader | null (public)
     email: "",
     customers: [], works: [], payments: [], expenses: [], members: [],
-    settings: { rates: {}, phone: "", address: "" },
+    settings: { rates: {}, phone: "", address: "", contact: {} },
     search: "", reportKind: "monthly", reportPeriod: "", workSeason: "", expenseSeason: "",
     demoRole: "Admin",
     loaded: false,
   };
 
+  var DEFAULT_CONTACT = {
+    whatsapp: "01858-120207",
+    facebook: "https://www.facebook.com/share/1ESe61F8mW/",
+    address: "উত্তর ব্রাহ্মণ ডেঙ্গা, চরতী, সাতকানিয়া, চট্টগ্রাম",
+    contacts: [
+      { name: "ফজল করিম (পেচু মিয়া)", phone: "01829-330499", note: "bKash" },
+      { name: "গোলাম কিবরিয়া (মিস্ত্রি)", phone: "01822-184681", note: "" },
+      { name: "ওয়াহেদুল করিম ফরহাদ", phone: "01885-411199", note: "" },
+      { name: "নেজাম উদ্দিন ফয়সাল", phone: "01858-120207", note: "WhatsApp + bKash" }
+    ]
+  };
+  function clean(v) { return String(v == null ? "" : v).trim(); }
+  // Saved contact (settings.contact) with per-field fallback to card defaults;
+  // missing column/values (pre-migration) therefore still render correctly.
+  function contactInfo() {
+    var c = (state.settings && state.settings.contact) || {};
+    var list = Array.isArray(c.contacts) ? c.contacts : [];
+    return {
+      whatsapp: clean(c.whatsapp) || DEFAULT_CONTACT.whatsapp,
+      facebook: clean(c.facebook) || DEFAULT_CONTACT.facebook,
+      address: clean(c.address) || clean(state.settings && state.settings.address) || DEFAULT_CONTACT.address,
+      contacts: DEFAULT_CONTACT.contacts.map(function (d, i) {
+        var x = list[i] || {};
+        return { name: clean(x.name) || d.name, phone: clean(x.phone) || d.phone,
+                 note: x.note == null ? d.note : clean(x.note) };
+      })
+    };
+  }
+  function telHref(phone) {
+    var p = String(phone || "").replace(/[^0-9+]/g, "");
+    if (!p) return "";
+    if (p.indexOf("+") === 0) return "tel:" + p;
+    if (p.indexOf("880") === 0) return "tel:+" + p;
+    if (p.indexOf("0") === 0) return "tel:+880" + p.slice(1);
+    return "tel:" + p;
+  }
+  function waHref(phone) {
+    var p = String(phone || "").replace(/[^0-9]/g, "");
+    if (!p) return "";
+    if (p.indexOf("0") === 0) p = "880" + p.slice(1);
+    return "https://wa.me/" + p;
+  }
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -46,7 +88,7 @@
       if (d) return d;
     } catch (e) {}
     return { customers: [], works: [], payments: [], expenses: [], members: [],
-             settings: { rates: {}, phone: "", address: "" } };
+             settings: { rates: {}, phone: "", address: "", contact: {} } };
   }
   function demoSave() {
     localStorage.setItem(DEMO_KEY, JSON.stringify({
@@ -108,7 +150,7 @@
         api("/rest/v1/payments?select=*&order=date.desc,created_at.desc"),
         api("/rest/v1/expenses?select=*&order=date.desc,created_at.desc").catch(function () { return []; }),
       ]).then(function (res) {
-        if (res[0]) state.settings = { rates: res[0].rates || {}, phone: res[0].phone || "", address: res[0].address || "" };
+        if (res[0]) state.settings = { rates: res[0].rates || {}, phone: res[0].phone || "", address: res[0].address || "", contact: res[0].contact || {} };
         state.customers = res[1] || []; state.works = res[2] || []; state.payments = res[3] || [];
         state.expenses = res[4] || [];
         state.loaded = true;
@@ -176,10 +218,17 @@
   function saveSettings() {
     if (!guardEdit()) return Promise.reject(new Error("read_only"));
     if (!ONLINE) { demoSave(); return Promise.resolve(); }
+    var body = { rates: state.settings.rates, phone: state.settings.phone,
+                 address: state.settings.address, contact: state.settings.contact || {} };
     return api("/rest/v1/settings?id=eq.1", {
-      method: "PATCH",
-      body: { rates: state.settings.rates, phone: state.settings.phone, address: state.settings.address },
-      prefer: "return=representation",
+      method: "PATCH", body: body, prefer: "return=representation",
+    }).catch(function (e) {
+      // contact column not migrated yet: save legacy fields, keep defaults on screen
+      if (!/contact/i.test(String(e && e.message || e))) throw e;
+      delete body.contact;
+      return api("/rest/v1/settings?id=eq.1", {
+        method: "PATCH", body: body, prefer: "return=representation",
+      });
     });
   }
   function refresh() { return loadAll().then(render); }
@@ -222,42 +271,43 @@
 
   /* ---------- Views ---------- */
   function serviceCards() {
+    var booking = telHref(contactInfo().contacts[0].phone);
     return '<div class="grid">' + C.SERVICES.map(function (s) {
       return '<div class="svc-card"><div class="icon">' + s.icon + '</div>' +
         '<div class="name">' + esc(s.label) + '</div>' +
         '<div class="unit">' + esc(s.unit) + "</div>" +
-        '<a class="rate booking-call" href="tel:+8801829330499">📞 বুকিংয়ের জন্য কল করুন</a></div>';
+        (booking ? '<a class="rate booking-call" href="' + esc(booking) + '">📞 বুকিংয়ের জন্য কল করুন</a>' : "") +
+        "</div>";
     }).join("") + "</div>";
   }
 
   function contactFooter() {
-    var contacts = [
-      { name: "ফজল করিম (পেচু মিয়া)", note: "bKash", phone: "01829-330499", tel: "+8801829330499" },
-      { name: "গোলাম কিবরিয়া (মিস্ত্রি)", note: "", phone: "01822-184681", tel: "+8801822184681" },
-      { name: "ওয়াহেদুল করিম ফরহাদ", note: "", phone: "01885-411199", tel: "+8801885411199" },
-      { name: "নেজাম উদ্দিন ফয়সাল", note: "WhatsApp + bKash", phone: "01858-120207", tel: "+8801858120207", whatsapp: "https://wa.me/8801858120207" }
-    ];
+    var info = contactInfo();
+    var waDigits = info.whatsapp.replace(/[^0-9]/g, "").replace(/^0/, "880");
     return '<footer class="contact-footer" aria-label="যোগাযোগ">' +
       '<div class="contact-bismillah">বিসমিল্লাহির রাহমানির রাহিম</div>' +
       "<h2>📞 যোগাযোগ</h2>" +
       '<div class="contact-brand">কৃষি সেবা — আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div>' +
       '<p class="contact-services">উন্নত আধুনিক যন্ত্রের মাধ্যমে জমি চাষ, ধান কাটা, ধান মাড়াই, ধান ছেড়ানো, সেচ সহ যন্ত্র নির্ভর যাবতীয় কাজ করা হয়।</p>' +
       '<div class="contact-list">' +
-      contacts.map(function (c) {
+      info.contacts.map(function (c) {
+        var digits = c.phone.replace(/[^0-9]/g, "").replace(/^0/, "880");
+        var showWa = digits && digits === waDigits;
         return '<div class="contact-item"><div class="grow">' +
           '<div class="title">' + esc(c.name) + "</div>" +
           '<div class="sub">' + (c.note ? esc(c.note) + " • " : "") + esc(c.phone) + "</div></div>" +
           '<div class="contact-actions">' +
-          '<a class="btn small" href="tel:' + esc(c.tel) + '">📞 কল করুন</a>' +
-          (c.whatsapp ? '<a class="btn small secondary" target="_blank" rel="noopener" href="' + esc(c.whatsapp) + '">WhatsApp</a>' : "") +
+          (telHref(c.phone) ? '<a class="btn small" href="' + esc(telHref(c.phone)) + '">📞 কল করুন</a>' : "") +
+          (showWa ? '<a class="btn small secondary" target="_blank" rel="noopener" href="' + esc(waHref(info.whatsapp)) + '">WhatsApp</a>' : "") +
           "</div></div>";
       }).join("") +
       "</div>" +
-      '<p class="contact-address">📍 উত্তর ব্রাহ্মণ ডেঙ্গা, চরতী, সাতকানিয়া, চট্টগ্রাম।</p>' +
-      '<div class="row"><a class="btn secondary" href="https://www.facebook.com/share/1ESe61F8mW/" target="_blank" rel="noopener">📘 Facebook পেজ</a></div>' +
-      "</footer>";
+      (info.address ? '<p class="contact-address">📍 ' + esc(info.address) + "।</p>" : "") +
+      '<div class="row">' +
+      (waHref(info.whatsapp) ? '<a class="btn secondary" target="_blank" rel="noopener" href="' + esc(waHref(info.whatsapp)) + '">💬 WhatsApp</a>' : "") +
+      (info.facebook ? '<a class="btn secondary" href="' + esc(info.facebook) + '" target="_blank" rel="noopener">📘 Facebook পেজ</a>' : "") +
+      "</div></footer>";
   }
-
   function viewHome() {
     var html = '<section class="hero"><h1>কৃষি সেবা</h1>' +
       "<p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী — ট্রাক্টর, মাড়াই, হারভেস্টার, সেচ ও রাইস মিল সেবা গ্রাহকের দোরগোড়ায়।</p>" +
@@ -762,11 +812,26 @@
             '" data-demorole="' + r + '">' + r + "</button>";
         }).join("") + "</div></div>";
     }
-    html += '<form class="card" id="settingsForm"><h3>যোগাযোগ</h3><p class="sub">কোনো নির্দিষ্ট হার নেই — প্রত্যেক গ্রাহকের হার আলাদা, গ্রাহকের তথ্যে বসানো হয়।</p>' +
+    var info = contactInfo();
+    var dis = canEdit() ? "" : " disabled";
+    function cinput(name, value, type, ph) {
+      return '<input name="' + name + '" type="' + (type || "text") + '" value="' +
+        esc(value == null ? "" : value) + '" placeholder="' + esc(ph || "") + '"' + dis + ">";
+    }
+    html += '<form class="card" id="settingsForm"><h3>যোগাযোগ তথ্য (Admin/Editor এডিট)</h3>' +
+      '<p class="sub">সবই ঐচ্ছিক — ফাঁকা রাখলে কার্ডের আগের তথ্যই দেখাবে। কোনো নির্দিষ্ট হার নেই — প্রত্যেক গ্রাহকের হার আলাদা।</p>' +
       '<div class="form-grid">' +
-      field("যোগাযোগের মোবাইল", input("phone", state.settings.phone || "", "tel", "ফাঁকা রাখা যাবে")) +
-      field("ঠিকানা", input("address", state.settings.address || "", "text", "ফাঁকা রাখা যাবে")) +
+      field("WhatsApp নম্বর", cinput("contact_whatsapp", info.whatsapp, "tel", "01xxxxxxxxx")) +
+      field("Facebook লিংক", cinput("contact_facebook", info.facebook, "url", "https://www.facebook.com/...")) +
+      field("ঠিকানা", cinput("contact_address", info.address, "text", "ফাঁকা রাখা যাবে")) +
       "</div>" +
+      info.contacts.map(function (c, i) {
+        return "<h4>যোগাযোগ " + (i + 1) + (i === 0 ? " (বুকিং কল এই নম্বরে যাবে)" : "") + '</h4><div class="form-grid">' +
+          field("নাম", cinput("contact_name_" + i, c.name)) +
+          field("মোবাইল নম্বর", cinput("contact_phone_" + i, c.phone, "tel", "01xxxxxxxxx")) +
+          field("চিহ্ন (bKash / WhatsApp)", cinput("contact_note_" + i, c.note, "text", "যেমন: bKash")) +
+          "</div>";
+      }).join("") +
       (canEdit() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>'
                  : '<p class="sub">Reader শুধু দেখতে পারবেন।</p>') +
       "</form>";
@@ -791,7 +856,14 @@
       e.preventDefault();
       if (!guardEdit()) return;
       var d = formData(e.target);
-      state.settings.phone = d.phone || ""; state.settings.address = d.address || "";
+      var contacts = [0, 1, 2, 3].map(function (i) {
+        return { name: clean(d["contact_name_" + i]), phone: clean(d["contact_phone_" + i]),
+                 note: clean(d["contact_note_" + i]) };
+      });
+      state.settings.contact = { whatsapp: clean(d.contact_whatsapp),
+        facebook: clean(d.contact_facebook), address: clean(d.contact_address), contacts: contacts };
+      state.settings.address = clean(d.contact_address);
+      state.settings.phone = contacts[0].phone;
       saveSettings().then(function () { toast("সংরক্ষণ হয়েছে"); render(); }).catch(errToast);
     };
     if (isAdmin()) {
@@ -1048,8 +1120,11 @@
       '<img src="assets/logo.jpeg" alt="কৃষি সেবা">' +
       "<div><div class=\"brand-name\">কৃষি সেবা</div>" +
       '<div class="brand-tag">আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div>' +
-      (state.settings.phone ? "<div>" + esc(state.settings.phone) + "</div>" : "") +
-      (state.settings.address ? "<div>" + esc(state.settings.address) + "</div>" : "") +
+      (function () { var ci = contactInfo(); return "" +
+        (ci.contacts[0].phone ? "<div>📞 " + esc(ci.contacts[0].phone) + "</div>" : "") +
+        (ci.whatsapp ? "<div>WhatsApp: " + esc(ci.whatsapp) + "</div>" : "") +
+        (ci.facebook ? "<div>" + esc(ci.facebook) + "</div>" : "") +
+        (ci.address ? "<div>" + esc(ci.address) + "</div>" : ""); })() +
       "</div></div>" +
       "<p><b>গ্রাহক:</b> " + esc(customer.name || "নামহীন গ্রাহক") +
       (customer.phone ? " • " + esc(customer.phone) : "") +
