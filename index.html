@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>কৃষি সেবা — আধুনিক কৃষির বিশ্বস্ত সঙ্গী</title>
+<meta name="description" content="কৃষি সেবা — ট্রাক্টর, মাড়াই, হারভেস্টার, সেচ ও রাইস মিল সেবা। আধুনিক কৃষির বিশ্বস্ত সঙ্গী।">
+<link rel="icon" href="assets/logo.jpeg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <img class="logo" src="assets/logo.jpeg" alt="কৃষি সেবা লোগো">
+  <div class="brand">
+    <div class="brand-name">কৃষি সেবা</div>
+    <div class="brand-tag">আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div>
+  </div>
+  <div class="top-actions" id="topActions"></div>
+</header>
+
+<div id="modeBanner" class="mode-banner" hidden></div>
+
+<main id="app" class="app"></main>
+
+<nav class="bottomnav" id="bottomNav" hidden>
+  <button data-tab="home" class="navbtn"><span>🏠</span>হোম</button>
+  <button data-tab="customers" class="navbtn"><span>👨‍🌾</span>গ্রাহক</button>
+  <button data-tab="works" class="navbtn"><span>🚜</span>কাজ</button>
+  <button data-tab="reports" class="navbtn"><span>📊</span>রিপোর্ট</button>
+  <button data-tab="settings" class="navbtn"><span>⚙️</span>সেটিংস</button>
+</nav>
+
+<div id="modalRoot"></div>
+<div id="toast" class="toast" hidden></div>
+<div id="printArea" class="print-area"></div>
+
+<script src="assets/config.js"></script>
+<script src="assets/calc.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
