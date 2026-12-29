@@ -269,7 +269,7 @@
       return !q || (c.name + " " + (c.phone || "") + " " + (c.address || "")).indexOf(q) >= 0;
     });
     var html = '<div class="row"><h2 style="flex:1">👨‍🌾 গ্রাহক</h2>' +
-      (canEdit() ? '<button class="btn" id="addCustomer">➕ গ্রাহক যোগ করুন</button>' : "") + "</div>" +
+       '<button class="btn secondary" id="custPdf">📄 PDF</button>' + (canEdit() ? '<button class="btn" id="addCustomer">➕ গ্রাহক যোগ করুন</button>' : "") + "</div>" +
       '<input class="search" id="custSearch" placeholder="নাম / মোবাইল / ঠিকানা দিয়ে খুঁজুন" value="' + esc(state.search) + '">' +
       '<div class="card">';
     if (!list.length) html += '<div class="empty">এখনো কোনো গ্রাহক নেই।</div>';
@@ -300,6 +300,7 @@
       var pos = e.target.selectionStart; viewCustomers();
       var el = $("#custSearch"); el.focus(); el.setSelectionRange(pos, pos);
     };
+    $("#custPdf").onclick = function () { customersPdf(list); };
     if (canEdit()) $("#addCustomer").onclick = function () { customerModal(null); };
     app.querySelectorAll("[data-view]").forEach(function (b) {
       b.onclick = function () { customerDetail(b.getAttribute("data-view")); };
@@ -387,6 +388,50 @@
     });
   }
 
+
+  /* ---------- পেজভিত্তিক PDF (Print → Save as PDF) ---------- */
+  function printList(title, head, rows, foot) {
+    var html = '<div class="bill"><div class="bill-head"><div><div class="bill-name">কৃষি সেবা</div>' +
+      '<div>আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div></div><div>' + esc(title) +
+      "<br>তারিখ: " + esc(today()) + "</div></div>" +
+      "<table><tr>" + head.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr>" +
+      (rows.length ? rows.map(function (r) {
+        return "<tr>" + r.map(function (c) { return "<td>" + esc(c) + "</td>"; }).join("") + "</tr>";
+      }).join("") : '<tr><td colspan="' + head.length + '">কোনো তথ্য নেই</td></tr>') +
+      "</table>" + (foot ? "<p><b>" + esc(foot) + "</b></p>" : "") + "</div>";
+    $("#printArea").innerHTML = html;
+    window.print();
+  }
+  function customersPdf(list) {
+    var rows = list.map(function (c) {
+      var t = C.customerTotals(c, state.works, state.payments);
+      return [c.name, c.phone || "", c.address || "", bn(t.openingDue), bn(t.totalBill),
+        bn(t.totalPaid), t.currentDue < 0 ? "উদ্বৃত্ত " + bn(-t.currentDue) : "বকেয়া " + bn(t.currentDue)];
+    });
+    var totalDue = list.reduce(function (a, c) {
+      return a + C.customerTotals(c, state.works, state.payments).currentDue; }, 0);
+    printList("গ্রাহক তালিকা", ["নাম", "মোবাইল", "ঠিকানা", "আগের বকেয়া", "মোট বিল", "আদায়", "বর্তমান অবস্থা"],
+      rows, "মোট গ্রাহক: " + list.length + " • সর্বমোট বকেয়া: " + bn(totalDue));
+  }
+  function worksPdf(list) {
+    var rows = list.map(function (w) {
+      return [w.date || "", customerName(w.customer_id), C.serviceLabel(w), w.season || "",
+        C.workQtyLabel(w), bn(w.rate), bn(C.workBill(w)), bn(w.paid), w.note || ""];
+    });
+    var total = list.reduce(function (a, w) { return a + C.workBill(w); }, 0);
+    printList("কাজের তালিকা" + (state.workSeason ? " — " + state.workSeason : ""),
+      ["তারিখ", "গ্রাহক", "সেবা", "সিজন", "পরিমাণ", "হার", "বিল", "জমা", "নোট"],
+      rows, "মোট কাজ: " + list.length + " • মোট বিল: " + bn(total));
+  }
+  function expensesPdf(list) {
+    var rows = list.map(function (e) {
+      return [e.date || "", e.category || "অন্যান্য", e.season || "", bn(e.amount), e.note || ""];
+    });
+    var total = list.reduce(function (a, e) { return a + C.num(e.amount); }, 0);
+    printList("খরচের হিসাব" + (state.expenseSeason ? " — " + state.expenseSeason : ""),
+      ["তারিখ", "ধরন", "সিজন", "পরিমাণ", "নোট"], rows,
+      "মোট খরচ: " + bn(total));
+  }
   function seasonFilterHtml(id, current) {
     return '<select id="' + id + '" class="search"><option value="">🌾 সব সিজন</option>' +
       C.SEASONS.map(function (sn) {
@@ -398,13 +443,14 @@
       ? state.works.filter(function (w) { return w.season === state.workSeason; })
       : state.works;
     var html = '<div class="row"><h2 style="flex:1">🚜 কাজের তালিকা</h2>' +
-      (canEdit() ? '<button class="btn" id="addWork">➕ নতুন কাজ</button>' : "") + "</div>" +
+       '<button class="btn secondary" id="workPdf">📄 PDF</button>' + (canEdit() ? '<button class="btn" id="addWork">➕ নতুন কাজ</button>' : "") + "</div>" +
       seasonFilterHtml("workSeasonFilter", state.workSeason) +
       '<div class="card">' +
       (list.length ? list.map(workRow).join("") : '<div class="empty">এই সিজনে কোনো কাজ নেই।</div>') +
       "</div>";
     app.innerHTML = html;
     $("#workSeasonFilter").onchange = function () { state.workSeason = this.value; viewWorks(); };
+    $("#workPdf").onclick = function () { worksPdf(list); };
     if (canEdit()) $("#addWork").onclick = function () { workModal(null); };
     bindWorkRows();
   }
@@ -428,7 +474,7 @@
     }).reduce(function (a, e) { return a + C.num(e.amount); }, 0);
     var total = state.expenses.reduce(function (a, e) { return a + C.num(e.amount); }, 0);
     var html = '<div class="row"><h2 style="flex:1">💸 খরচের হিসাব</h2>' +
-      (canEdit() ? '<button class="btn" id="addExpense">➕ খরচ যোগ করুন</button>' : "") + "</div>" +
+       '<button class="btn secondary" id="expPdf">📄 PDF</button>' + (canEdit() ? '<button class="btn" id="addExpense">➕ খরচ যোগ করুন</button>' : "") + "</div>" +
       '<div class="kpis">' + kpi("মোট খরচ", bn(total)) +
       kpi("এই মাসের খরচ", bn(monthTotal)) + "</div>" +
       profitHtml() + seasonFilterHtml("expenseSeasonFilter", state.expenseSeason) +
