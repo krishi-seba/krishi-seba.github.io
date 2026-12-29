@@ -112,3 +112,4 @@ a.btn{text-decoration:none;display:inline-block;text-align:center}
   .contact-actions{flex-direction:column;align-items:stretch}
   .contact-actions .btn{white-space:nowrap}
 }
+.svc-card a.booking-call{display:inline-block;text-decoration:none;background:var(--green,#14532d);color:#fff;padding:8px 10px;border-radius:10px}

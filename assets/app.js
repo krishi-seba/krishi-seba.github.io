@@ -226,7 +226,7 @@
       return '<div class="svc-card"><div class="icon">' + s.icon + '</div>' +
         '<div class="name">' + esc(s.label) + '</div>' +
         '<div class="unit">' + esc(s.unit) + "</div>" +
-        '<div class="rate">হার গ্রাহক অনুযায়ী আলাদা</div></div>';
+        '<a class="rate booking-call" href="tel:+8801829330499">📞 বুকিংয়ের জন্য কল করুন</a></div>';
     }).join("") + "</div>";
   }
 
