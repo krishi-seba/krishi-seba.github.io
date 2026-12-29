@@ -73,8 +73,12 @@ create table if not exists public.settings (
   id      int primary key default 1 check (id = 1),
   rates   jsonb not null default '{}'::jsonb,
   phone   text not null default '',
-  address text not null default ''
+  address text not null default '',
+  contact jsonb not null default '{}'::jsonb -- {whatsapp, facebook, address, contacts:[{name,phone,note}]}
 );
+-- আগের তৈরি settings table-এর জন্য (idempotent migration)
+alter table public.settings
+  add column if not exists contact jsonb not null default '{}'::jsonb;
 insert into public.settings (id) values (1) on conflict (id) do nothing;
 
 -- প্রথম Admin (পরে Admin প্যানেল থেকে বদলানো/যোগ করা যাবে)
@@ -141,7 +145,7 @@ as $$ select public.current_role_name() = 'Admin'; $$;
 -- Public: শুধু সেবার হার ও যোগাযোগ (গ্রাহকের হিসাব কখনো নয়)
 create or replace function public.public_info()
 returns jsonb language sql stable security definer set search_path = public as $$
-  select jsonb_build_object('rates', s.rates, 'phone', s.phone, 'address', s.address)
+  select jsonb_build_object('rates', s.rates, 'phone', s.phone, 'address', s.address, 'contact', s.contact)
   from public.settings s where s.id = 1;
 $$;
 
