@@ -5,6 +5,6 @@
    সতর্কতা: service_role / secret key কখনো এখানে বসাবেন না। anon key public,
    আসল সুরক্ষা database-এর RLS নিয়মে। */
 window.KRISHI_CONFIG = {
-  supabaseUrl: "",      // যেমন: "https://xxxxxxxxxxxx.supabase.co"
-  supabaseAnonKey: "",  // যেমন: "sb_publishable_..." বা anon JWT
+  supabaseUrl: "https://vzmkzsarehtqcdaenmxu.supabase.co",
+  supabaseAnonKey: "sb_publishable_uglFKyT_MRrTWlkDtrF-DQ_5cT_XR9E",
 };
