@@ -148,6 +148,48 @@
     };
   }
 
+  function normalizeExpense(input, today) {
+    input = input || {};
+    return {
+      date: input.date || today || new Date().toISOString().slice(0, 10),
+      category: String(input.category || "").trim() || "অন্যান্য",
+      amount: round2(num(input.amount)),
+      season: String(input.season || "").trim(),
+      note: String(input.note || "").trim(),
+    };
+  }
+
+  /* খরচ ও লাভ-লোকসান: লাভ = মোট আদায় (জমা) − মোট খরচ */
+  function expenseTotals(expenses, works, payments) {
+    var totalExpense = (expenses || []).reduce(function (a, e) { return a + num(e.amount); }, 0);
+    var paidWork = (works || []).reduce(function (a, w) { return a + num(w.paid); }, 0);
+    var paidSep = (payments || []).reduce(function (a, x) { return a + num(x.amount); }, 0);
+    var totalPaid = round2(paidWork + paidSep);
+    return {
+      expenseCount: (expenses || []).length,
+      totalExpense: round2(totalExpense),
+      totalPaid: totalPaid,
+      profit: round2(totalPaid - totalExpense),
+    };
+  }
+
+  /* সিজন কার্ড: নির্দিষ্ট সিজনে শুধু সেই সিজনের কাজ (+ কাজের সঙ্গে জমা);
+     সব সিজন হলে আগের বকেয়া ও আলাদা জমাসহ পুরো হিসাব */
+  function seasonTotals(customer, works, payments, season) {
+    if (!season) {
+      var all = customerTotals(customer, works, payments);
+      all.season = "";
+      return all;
+    }
+    var cid = customer && customer.id;
+    var myWorks = (works || []).filter(function (w) {
+      return w.customer_id === cid && w.season === season;
+    });
+    var t = customerTotals({ id: cid, opening_due: 0 }, myWorks, []);
+    t.season = season;
+    return t;
+  }
+
   /* রিপোর্ট: period অনুযায়ী যোগফল; ফাঁকা period-এ শূন্য */
   function reportTotals(works, payments, filterFn) {
     var ws = (works || []).filter(filterFn || function () { return true; });
@@ -169,6 +211,8 @@
     defaultUnit: defaultUnit, serviceLabel: serviceLabel,
     customerTotals: customerTotals,
     normalizeCustomer: normalizeCustomer, normalizeWork: normalizeWork,
-    normalizePayment: normalizePayment, reportTotals: reportTotals,
+    normalizePayment: normalizePayment, normalizeExpense: normalizeExpense,
+    expenseTotals: expenseTotals, seasonTotals: seasonTotals,
+    reportTotals: reportTotals,
   };
 });
