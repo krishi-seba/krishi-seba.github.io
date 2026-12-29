@@ -1,0 +1,173 @@
+/* কৃষি সেবা — হিসাবের মূল সূত্র (browser + node test দুটোতেই চলে) */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.KrishiCalc = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+  var SERVICES = [
+    { key: "tractor", label: "ট্রাক্টর", unit: "গণ্ডা × চাষ", icon: "🚜" },
+    { key: "threshing", label: "মাড়াই", unit: "গণ্ডা", icon: "🌾" },
+    { key: "harvester", label: "হারভেস্টার", unit: "গণ্ডা", icon: "🚜" },
+    { key: "irrigation", label: "সেচ", unit: "গণ্ডা / ঘণ্টা", icon: "💧" },
+    { key: "ricemill", label: "রাইস মিল", unit: "কেজি", icon: "🍚" },
+    { key: "other", label: "অন্যান্য", unit: "কাস্টম", icon: "🧰" },
+  ];
+  var SEASONS = ["আমন", "বোরো", "আউশ", "রবি", "অন্যান্য"];
+
+  function num(v) {
+    if (v === null || v === undefined || v === "") return 0;
+    var s = String(v).replace(/[০-৯]/g, function (d) {
+      return "০১২৩৪৫৬৭৮৯".indexOf(d);
+    }).replace(/,/g, "");
+    var n = parseFloat(s);
+    return isFinite(n) ? n : 0;
+  }
+  function round2(n) { return Math.round((num(n) + Number.EPSILON) * 100) / 100; }
+
+  /* ট্রাক্টর: plots = [{gonda, chash}, ...] অসীম সংখ্যক */
+  function tractorTotals(plots) {
+    var mainLand = 0, totalChash = 0;
+    (plots || []).forEach(function (p) {
+      var g = num(p && p.gonda), c = num(p && p.chash);
+      mainLand += g;
+      totalChash += g * c;
+    });
+    return { mainLand: round2(mainLand), totalChash: round2(totalChash) };
+  }
+
+  /* একটি কাজের বিল */
+  function workBill(work) {
+    if (!work) return 0;
+    var rate = num(work.rate);
+    if (work.service === "tractor") {
+      return round2(tractorTotals(work.plots).totalChash * rate);
+    }
+    return round2(num(work.qty) * rate);
+  }
+
+  function workQtyLabel(work) {
+    if (!work) return "";
+    if (work.service === "tractor") {
+      var t = tractorTotals(work.plots);
+      return "মূল জমি " + t.mainLand + " গণ্ডা, মোট চাষ " + t.totalChash;
+    }
+    var unit = work.unit || defaultUnit(work.service);
+    return num(work.qty) + " " + unit;
+  }
+
+  function defaultUnit(service) {
+    if (service === "threshing" || service === "harvester" || service === "irrigation") return "গণ্ডা";
+    if (service === "ricemill") return "কেজি";
+    return "একক";
+  }
+  function serviceLabel(work) {
+    if (!work) return "";
+    if (work.service === "other" && work.custom_name) return work.custom_name;
+    var s = SERVICES.filter(function (x) { return x.key === work.service; })[0];
+    return s ? s.label : (work.service || "অন্যান্য");
+  }
+
+  /* গ্রাহকের মোট হিসাব: বর্তমান বকেয়া = আগের বকেয়া + মোট বিল − মোট জমা
+     জমা = কাজের সঙ্গে দেওয়া জমা + আলাদা জমা (payments) */
+  function customerTotals(customer, works, payments) {
+    var cid = customer && customer.id;
+    var myWorks = (works || []).filter(function (w) { return w.customer_id === cid; });
+    var myPays = (payments || []).filter(function (p) { return p.customer_id === cid; });
+    var mainLand = 0, totalChash = 0, totalBill = 0, paidWithWork = 0;
+    var byService = {};
+    myWorks.forEach(function (w) {
+      var bill = workBill(w);
+      totalBill += bill;
+      paidWithWork += num(w.paid);
+      byService[w.service] = round2((byService[w.service] || 0) + bill);
+      if (w.service === "tractor") {
+        var t = tractorTotals(w.plots);
+        mainLand += t.mainLand;
+        totalChash += t.totalChash;
+      }
+    });
+    var separatePaid = myPays.reduce(function (a, p) { return a + num(p.amount); }, 0);
+    var opening = num(customer && customer.opening_due);
+    var totalPaid = round2(paidWithWork + separatePaid);
+    return {
+      works: myWorks,
+      payments: myPays,
+      mainLand: round2(mainLand),
+      totalChash: round2(totalChash),
+      byService: byService,
+      totalBill: round2(totalBill),
+      openingDue: round2(opening),
+      totalPaid: totalPaid,
+      currentDue: round2(opening + totalBill - totalPaid),
+    };
+  }
+
+  /* কোনো ফিল্ডই mandatory নয় — ফাঁকা সেভে default বসে */
+  function normalizeCustomer(input, today) {
+    input = input || {};
+    return {
+      name: String(input.name || "").trim() || "নামহীন গ্রাহক",
+      phone: String(input.phone || "").trim(),
+      address: String(input.address || "").trim(),
+      opening_due: round2(num(input.opening_due)),
+      note: String(input.note || "").trim(),
+    };
+  }
+  function normalizeWork(input, today) {
+    input = input || {};
+    var service = SERVICES.some(function (s) { return s.key === input.service; })
+      ? input.service : "tractor";
+    var plots = (input.plots || []).map(function (p) {
+      return { gonda: num(p && p.gonda), chash: num(p && p.chash) };
+    });
+    if (service === "tractor" && plots.length === 0) plots = [{ gonda: 0, chash: 0 }];
+    var work = {
+      customer_id: input.customer_id || null,
+      date: input.date || today || new Date().toISOString().slice(0, 10),
+      season: input.season || "",
+      service: service,
+      custom_name: String(input.custom_name || "").trim(),
+      unit: String(input.unit || "").trim() || defaultUnit(service),
+      qty: round2(num(input.qty)),
+      plots: plots,
+      rate: round2(num(input.rate)),
+      paid: round2(num(input.paid)),
+      note: String(input.note || "").trim(),
+    };
+    work.bill = workBill(work);
+    return work;
+  }
+  function normalizePayment(input, today) {
+    input = input || {};
+    return {
+      customer_id: input.customer_id || null,
+      date: input.date || today || new Date().toISOString().slice(0, 10),
+      amount: round2(num(input.amount)),
+      note: String(input.note || "").trim(),
+    };
+  }
+
+  /* রিপোর্ট: period অনুযায়ী যোগফল; ফাঁকা period-এ শূন্য */
+  function reportTotals(works, payments, filterFn) {
+    var ws = (works || []).filter(filterFn || function () { return true; });
+    var ps = (payments || []).filter(filterFn || function () { return true; });
+    var bill = ws.reduce(function (a, w) { return a + workBill(w); }, 0);
+    var paidWork = ws.reduce(function (a, w) { return a + num(w.paid); }, 0);
+    var paidSep = ps.reduce(function (a, p) { return a + num(p.amount); }, 0);
+    return {
+      workCount: ws.length,
+      totalBill: round2(bill),
+      totalPaid: round2(paidWork + paidSep),
+      dueFromWorks: round2(bill - paidWork - paidSep),
+    };
+  }
+
+  return {
+    SERVICES: SERVICES, SEASONS: SEASONS, num: num, round2: round2,
+    tractorTotals: tractorTotals, workBill: workBill, workQtyLabel: workQtyLabel,
+    defaultUnit: defaultUnit, serviceLabel: serviceLabel,
+    customerTotals: customerTotals,
+    normalizeCustomer: normalizeCustomer, normalizeWork: normalizeWork,
+    normalizePayment: normalizePayment, reportTotals: reportTotals,
+  };
+});
