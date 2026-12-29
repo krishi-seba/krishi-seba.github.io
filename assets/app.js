@@ -15,7 +15,7 @@
     email: "",
     customers: [], works: [], payments: [], expenses: [], members: [],
     settings: { rates: {}, phone: "", address: "" },
-    search: "", reportKind: "monthly", reportPeriod: "",
+    search: "", reportKind: "monthly", reportPeriod: "", workSeason: "", expenseSeason: "",
     demoRole: "Admin",
     loaded: false,
   };
@@ -387,13 +387,24 @@
     });
   }
 
+  function seasonFilterHtml(id, current) {
+    return '<select id="' + id + '" class="search"><option value="">🌾 সব সিজন</option>' +
+      C.SEASONS.map(function (sn) {
+        return '<option' + (sn === current ? " selected" : "") + ">" + esc(sn) + "</option>";
+      }).join("") + "</select>";
+  }
   function viewWorks() {
+    var list = state.workSeason
+      ? state.works.filter(function (w) { return w.season === state.workSeason; })
+      : state.works;
     var html = '<div class="row"><h2 style="flex:1">🚜 কাজের তালিকা</h2>' +
       (canEdit() ? '<button class="btn" id="addWork">➕ নতুন কাজ</button>' : "") + "</div>" +
+      seasonFilterHtml("workSeasonFilter", state.workSeason) +
       '<div class="card">' +
-      (state.works.length ? state.works.map(workRow).join("") : '<div class="empty">এখনো কোনো কাজ যোগ করা হয়নি।</div>') +
+      (list.length ? list.map(workRow).join("") : '<div class="empty">এই সিজনে কোনো কাজ নেই।</div>') +
       "</div>";
     app.innerHTML = html;
+    $("#workSeasonFilter").onchange = function () { state.workSeason = this.value; viewWorks(); };
     if (canEdit()) $("#addWork").onclick = function () { workModal(null); };
     bindWorkRows();
   }
@@ -420,9 +431,9 @@
       (canEdit() ? '<button class="btn" id="addExpense">➕ খরচ যোগ করুন</button>' : "") + "</div>" +
       '<div class="kpis">' + kpi("মোট খরচ", bn(total)) +
       kpi("এই মাসের খরচ", bn(monthTotal)) + "</div>" +
-      profitHtml() +
+      profitHtml() + seasonFilterHtml("expenseSeasonFilter", state.expenseSeason) +
       '<div class="card">' +
-      (state.expenses.length ? state.expenses.map(function (e) {
+      ((state.expenseSeason ? state.expenses.filter(function (e) { return e.season === state.expenseSeason; }) : state.expenses).length ? (state.expenseSeason ? state.expenses.filter(function (e) { return e.season === state.expenseSeason; }) : state.expenses).map(function (e) {
         return '<div class="list-item"><div class="grow">' +
           '<div class="title">' + esc(e.category || "অন্যান্য") + "</div>" +
           '<div class="sub">' + esc(e.date || "") + (e.season ? " • " + esc(e.season) : "") +
