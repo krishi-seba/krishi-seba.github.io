@@ -254,7 +254,7 @@
       }).join("") +
       "</div>" +
       '<p class="contact-address">📍 উত্তর ব্রাহ্মণ ডেঙ্গা, চরতী, সাতকানিয়া, চট্টগ্রাম।</p>' +
-      '<div class="row"><button class="btn secondary" type="button" disabled title="Facebook লিংক শীঘ্রই যোগ করা হবে">Facebook — লিংক শীঘ্রই</button></div>' +
+      '<div class="row"><a class="btn secondary" href="https://www.facebook.com/share/1ESe61F8mW/" target="_blank" rel="noopener">📘 Facebook পেজ</a></div>' +
       "</footer>";
   }
 
