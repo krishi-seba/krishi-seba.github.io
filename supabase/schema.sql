@@ -25,6 +25,7 @@ create table if not exists public.customers (
   address     text not null default '',
   opening_due numeric not null default 0,
   note        text not null default '',
+  rates       jsonb not null default '{}'::jsonb, -- গ্রাহকভেদে আলাদা হার {service: rate}
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
@@ -246,7 +247,7 @@ begin
     execute format('drop policy if exists %I_insert on public.%I', t, t);
     execute format('drop policy if exists %I_update on public.%I', t, t);
     execute format('drop policy if exists %I_delete on public.%I', t, t);
-    execute format('create policy %I_select on public.%I for select using (public.is_member())', t, t);
+    execute format('create policy %I_select on public.%I for select using (true)', t, t); -- সবাই Reader
     execute format('create policy %I_insert on public.%I for insert with check (public.can_edit())', t, t);
     execute format('create policy %I_update on public.%I for update using (public.can_edit()) with check (public.can_edit())', t, t);
     execute format('create policy %I_delete on public.%I for delete using (public.can_edit())', t, t);
@@ -256,9 +257,17 @@ end $$;
 -- settings: সদস্যরা দেখবেন, Admin/Editor হার বদলাবেন; public শুধু public_info()
 drop policy if exists settings_select on public.settings;
 drop policy if exists settings_update on public.settings;
-create policy settings_select on public.settings for select using (public.is_member());
+create policy settings_select on public.settings for select using (true);
 create policy settings_update on public.settings for update
   using (public.can_edit()) with check (public.can_edit());
+
+-- Table privilege (RLS policy-র পাশাপাশি grant-ও লাগে)
+grant select, insert, update, delete on public.customers to authenticated;
+grant select, insert, update, delete on public.works to authenticated;
+grant select, insert, update, delete on public.payments to authenticated;
+grant select, update on public.settings to authenticated;
+-- Reader = সবাই: login ছাড়াই সব হিসাব শুধু দেখা যাবে (edit নয়)
+grant select on public.customers, public.works, public.payments, public.settings to anon;
 
 -- ---------- Function execute অধিকার ----------
 revoke all on function public.my_role() from public;
