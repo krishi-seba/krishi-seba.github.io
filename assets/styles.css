@@ -92,4 +92,23 @@ th{color:var(--green)}
 .qr-box{text-align:center;margin-top:14px}
 .qr-box img{border:1px solid var(--line);border-radius:12px;padding:6px;background:#fff}
 .season-card{background:linear-gradient(180deg,#fff,var(--green-soft))}
-@media(max-width:560px){.navbtn{font-size:12px}.navbtn span{font-size:18px}}
+a.btn{text-decoration:none;display:inline-block;text-align:center}
+.contact-footer{background:var(--card);border:1px solid var(--line);border-top:4px solid var(--green);border-radius:var(--radius);padding:18px 16px;margin-top:18px;margin-bottom:8px}
+.contact-bismillah{text-align:center;font-family:"Noto Serif Bengali",serif;font-weight:700;color:var(--green);font-size:19px;margin-bottom:8px}
+.contact-footer h2{margin:0 0 6px;color:var(--green);text-align:center}
+.contact-brand{text-align:center;font-weight:700;color:var(--red);margin-bottom:8px}
+.contact-services{text-align:center;color:var(--ink);margin:0 0 12px;line-height:1.6}
+.contact-list{border-top:1px solid var(--line)}
+.contact-item{display:flex;gap:10px;align-items:center;padding:12px 2px;border-bottom:1px solid var(--line)}
+.contact-item .grow{flex:1;min-width:0}
+.contact-item .title{font-weight:700;overflow-wrap:anywhere}
+.contact-item .sub{color:var(--muted);font-size:14px}
+.contact-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.contact-address{font-weight:700;color:var(--green);text-align:center;margin:14px 0}
+.contact-footer .row{justify-content:center}
+@media(max-width:560px){
+  .navbtn{font-size:12px}.navbtn span{font-size:18px}
+  .contact-item{align-items:flex-start}
+  .contact-actions{flex-direction:column;align-items:stretch}
+  .contact-actions .btn{white-space:nowrap}
+}

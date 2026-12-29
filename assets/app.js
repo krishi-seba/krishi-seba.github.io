@@ -230,6 +230,34 @@
     }).join("") + "</div>";
   }
 
+  function contactFooter() {
+    var contacts = [
+      { name: "ফজল করিম (পেচু মিয়া)", note: "bKash", phone: "01829-330499", tel: "+8801829330499" },
+      { name: "গোলাম কিবরিয়া (মিস্ত্রি)", note: "", phone: "01822-184681", tel: "+8801822184681" },
+      { name: "ওয়াহেদুল করিম ফরহাদ", note: "", phone: "01885-411199", tel: "+8801885411199" },
+      { name: "নেজাম উদ্দিন ফয়সাল", note: "WhatsApp + bKash", phone: "01858-120207", tel: "+8801858120207", whatsapp: "https://wa.me/8801858120207" }
+    ];
+    return '<footer class="contact-footer" aria-label="যোগাযোগ">' +
+      '<div class="contact-bismillah">বিসমিল্লাহির রাহমানির রাহিম</div>' +
+      "<h2>📞 যোগাযোগ</h2>" +
+      '<div class="contact-brand">কৃষি সেবা — আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div>' +
+      '<p class="contact-services">উন্নত আধুনিক যন্ত্রের মাধ্যমে জমি চাষ, ধান কাটা, ধান মাড়াই, ধান ছেড়ানো, সেচ সহ যন্ত্র নির্ভর যাবতীয় কাজ করা হয়।</p>' +
+      '<div class="contact-list">' +
+      contacts.map(function (c) {
+        return '<div class="contact-item"><div class="grow">' +
+          '<div class="title">' + esc(c.name) + "</div>" +
+          '<div class="sub">' + (c.note ? esc(c.note) + " • " : "") + esc(c.phone) + "</div></div>" +
+          '<div class="contact-actions">' +
+          '<a class="btn small" href="tel:' + esc(c.tel) + '">📞 কল করুন</a>' +
+          (c.whatsapp ? '<a class="btn small secondary" target="_blank" rel="noopener" href="' + esc(c.whatsapp) + '">WhatsApp</a>' : "") +
+          "</div></div>";
+      }).join("") +
+      "</div>" +
+      '<p class="contact-address">📍 উত্তর ব্রাহ্মণ ডেঙ্গা, চরতী, সাতকানিয়া, চট্টগ্রাম।</p>' +
+      '<div class="row"><button class="btn secondary" type="button" disabled title="Facebook লিংক শীঘ্রই যোগ করা হবে">Facebook — লিংক শীঘ্রই</button></div>' +
+      "</footer>";
+  }
+
   function viewHome() {
     var html = '<section class="hero"><h1>কৃষি সেবা</h1>' +
       "<p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী — ট্রাক্টর, মাড়াই, হারভেস্টার, সেচ ও রাইস মিল সেবা গ্রাহকের দোরগোড়ায়।</p>" +
@@ -252,6 +280,7 @@
       html += '<div class="row"><button class="btn" id="quickWork">➕ নতুন কাজ</button>' +
         '<button class="btn secondary" id="quickCustomer">➕ নতুন গ্রাহক</button></div>';
     }
+    html += contactFooter();
     app.innerHTML = html;
     if (canEdit()) {
       $("#quickWork").onclick = function () { workModal(null); };
