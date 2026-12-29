@@ -97,15 +97,22 @@
     }
     var s = session();
     if (!s) {
-      return rpc("public_info").then(function (info) {
-        if (info) state.settings = { rates: info.rates || {}, phone: info.phone || "", address: info.address || "" };
-        state.role = null; state.loaded = true;
-      }).catch(function () { state.role = null; state.loaded = true; });
+      // Reader = সবাই: login ছাড়াই সব হিসাব শুধু দেখা যাবে, edit নয়।
+      state.role = "Reader";
+      return Promise.all([
+        rpc("public_info").catch(function () { return null; }),
+        api("/rest/v1/customers?select=*&order=created_at.asc"),
+        api("/rest/v1/works?select=*&order=date.desc,created_at.desc"),
+        api("/rest/v1/payments?select=*&order=date.desc,created_at.desc"),
+      ]).then(function (res) {
+        if (res[0]) state.settings = { rates: res[0].rates || {}, phone: res[0].phone || "", address: res[0].address || "" };
+        state.customers = res[1] || []; state.works = res[2] || []; state.payments = res[3] || [];
+        state.loaded = true;
+      });
     }
     state.email = (s.user && s.user.email) || "";
     return rpc("my_role").then(function (me) {
-      state.role = me && me.role ? me.role : null;
-      if (!state.role) { state.loaded = true; return null; }
+      state.role = me && me.role ? me.role : "Reader";
       return Promise.all([
         api("/rest/v1/customers?select=*&order=created_at.asc"),
         api("/rest/v1/works?select=*&order=date.desc,created_at.desc"),
@@ -211,11 +218,10 @@
   /* ---------- Views ---------- */
   function serviceCards() {
     return '<div class="grid">' + C.SERVICES.map(function (s) {
-      var rate = C.num(state.settings.rates && state.settings.rates[s.key]);
       return '<div class="svc-card"><div class="icon">' + s.icon + '</div>' +
         '<div class="name">' + esc(s.label) + '</div>' +
         '<div class="unit">' + esc(s.unit) + "</div>" +
-        '<div class="rate">' + (rate > 0 ? "হার " + bn(rate) : "হার জানতে কল করুন") + "</div></div>";
+        '<div class="rate">হার গ্রাহক অনুযায়ী আলাদা</div></div>';
     }).join("") + "</div>";
   }
 
@@ -226,14 +232,6 @@
       (state.settings.address ? "<p>" + esc(state.settings.address) + "</p>" : "") +
       "</section><h2>আমাদের সেবা</h2>" + serviceCards();
 
-    if (!state.role) {
-      html += '<div class="card" style="margin-top:16px"><h2>হিসাব দেখুন</h2>' +
-        "<p>গ্রাহকের বিল ও বকেয়ার হিসাব শুধু Admin, Editor ও Reader দেখতে পারবেন।</p>" +
-        '<button class="btn" id="goLogin">লগইন করুন</button></div>';
-      app.innerHTML = html;
-      $("#goLogin").onclick = loginModal;
-      return;
-    }
     var totalDue = state.customers.reduce(function (a, c) {
       return a + C.customerTotals(c, state.works, state.payments).currentDue;
     }, 0);
@@ -455,21 +453,18 @@
             '" data-demorole="' + r + '">' + r + "</button>";
         }).join("") + "</div></div>";
     }
-    html += '<form class="card" id="settingsForm"><h3>সেবার হার (দাম) ও যোগাযোগ</h3>' +
+    html += '<form class="card" id="settingsForm"><h3>যোগাযোগ</h3><p class="sub">কোনো নির্দিষ্ট হার নেই — প্রত্যেক গ্রাহকের হার আলাদা, গ্রাহকের তথ্যে বসানো হয়।</p>' +
       '<div class="form-grid">' +
-      C.SERVICES.map(function (s) {
-        return field(s.label + " হার (" + s.unit + ")", input("rate_" + s.key, rates[s.key] || "", "number", "ফাঁকা রাখা যাবে"));
-      }).join("") +
       field("যোগাযোগের মোবাইল", input("phone", state.settings.phone || "", "tel", "ফাঁকা রাখা যাবে")) +
       field("ঠিকানা", input("address", state.settings.address || "", "text", "ফাঁকা রাখা যাবে")) +
       "</div>" +
       (canEdit() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>'
-                 : '<p class="sub">Reader হার বদলাতে পারবেন না।</p>') +
+                 : '<p class="sub">Reader শুধু দেখতে পারবেন।</p>') +
       "</form>";
 
     if (isAdmin()) {
-      html += '<div class="card"><h3>👥 সদস্য (Editor / Reader)</h3>' +
-        "<p class=\"sub\">Admin ইমেইল দিয়ে সদস্য যোগ করেন ও পাসওয়ার্ড বসান। Editor সব নিয়মিত কাজ এডিট করতে পারবেন, Reader সব হিসাব শুধু দেখবেন।</p>" +
+      html += '<div class="card"><h3>👥 Editor সদস্য (একাধিক যোগ করা যাবে)</h3>' +
+        "<p class=\"sub\">Admin ইমেইল দিয়ে একাধিক Editor যোগ করেন ও পাসওয়ার্ড বসান। Editor সব নিয়মিত কাজ এডিট করতে পারবেন। Reader আলাদা করে যোগ করতে হয় না — পেজ যারা দেখবেন সবাই Reader, login ছাড়াই সব হিসাব শুধু দেখতে পারবেন।</p>" +
         (state.members.length ? state.members.map(function (m) {
           return '<div class="list-item"><div class="grow"><div class="title">' +
             esc(m.name || m.email) + ' <span class="badge">' + esc(m.role) + "</span>" +
@@ -487,9 +482,6 @@
       e.preventDefault();
       if (!guardEdit()) return;
       var d = formData(e.target);
-      C.SERVICES.forEach(function (s) {
-        state.settings.rates[s.key] = C.num(d["rate_" + s.key]);
-      });
       state.settings.phone = d.phone || ""; state.settings.address = d.address || "";
       saveSettings().then(function () { toast("সংরক্ষণ হয়েছে"); render(); }).catch(errToast);
     };
@@ -514,13 +506,20 @@
       field("মোবাইল", input("phone", c.phone, "tel", "01xxxxxxxxx")) +
       field("ঠিকানা / গ্রাম", input("address", c.address)) +
       field("আগের বকেয়া (৳)", input("opening_due", c.opening_due, "number", "0")) +
+      "</div><h3>এই গ্রাহকের আলাদা হার (ঐচ্ছিক)</h3><div class=\"form-grid\">" +
+      C.SERVICES.map(function (sv) {
+        return field(sv.label + " হার (" + sv.unit + ")", input("crate_" + sv.key, (c.rates || {})[sv.key] || "", "number", "ফাঁকা রাখা যাবে"));
+      }).join("") +
       "</div>" + field("নোট", '<textarea name="note" rows="2">' + esc(c.note || "") + "</textarea>") +
       '<div class="row"><button class="btn" type="submit">সেভ করুন</button>' +
       '<button class="btn ghost" type="button" id="cancelM">বাতিল</button></div></form>');
     $("#cancelM").onclick = closeModal;
     $("#custForm").onsubmit = function (e) {
       e.preventDefault();
-      var row = C.normalizeCustomer(formData(e.target));
+      var d = formData(e.target);
+      d.rates = {};
+      C.SERVICES.forEach(function (sv) { var v = C.num(d["crate_" + sv.key]); if (v > 0) d.rates[sv.key] = v; });
+      var row = C.normalizeCustomer(d);
       if (c.id) row.id = c.id;
       saveRow("customers", row).then(function () {
         closeModal(); toast("গ্রাহক সেভ হয়েছে"); refresh();
@@ -580,7 +579,7 @@
       field("কাস্টম সেবার নাম (অন্যান্য হলে)", input("custom_name", w.custom_name)) +
       "</div></div>" +
       '<div class="form-grid">' +
-      field("হার / দাম (৳)", input("rate", w.rate, "number", "সেটিংসের হার বসবে")) +
+      field("হার / দাম (৳)", input("rate", w.rate, "number", "গ্রাহকের হার বসবে, বদলানো যাবে")) +
       field("জমা দেওয়া হয়েছে (৳)", input("paid", w.paid, "number", "0")) +
       "</div>" +
       '<div class="auto-box" id="billAuto"></div>' +
@@ -616,8 +615,9 @@
     function currentWork() {
       var d = formData($("#workForm"));
       d.plots = plots;
-      if (!d.rate && state.settings.rates && state.settings.rates[d.service]) {
-        d.rate = state.settings.rates[d.service];
+      if (!d.rate) {
+        var cust = state.customers.filter(function (x) { return x.id === d.customer_id; })[0];
+        if (cust && cust.rates && cust.rates[d.service]) d.rate = cust.rates[d.service];
       }
       return C.normalizeWork(d, today());
     }
@@ -658,7 +658,7 @@
       field("ইমেইল", input("email", m.email, "email", "name@example.com")) +
       field("নাম", input("name", m.name)) +
       field("ভূমিকা", '<select name="role">' +
-        ["Editor", "Reader", "Admin"].map(function (r) {
+        ["Editor", "Admin"].map(function (r) {
           return '<option' + (r === (m.role || "Editor") ? " selected" : "") + ">" + r + "</option>";
         }).join("") + "</select>") +
       field("পাসওয়ার্ড (Admin বসাবেন)", input("password", "", "text", "ফাঁকা রাখলে বদলাবে না")) +
@@ -780,7 +780,7 @@
   /* ---------- Login ---------- */
   function loginModal() {
     modal("<h2>লগইন</h2>" +
-      '<p class="sub">শুধু Admin-এর যোগ করা Editor ও Reader লগইন করতে পারবেন। এখানে নতুন অ্যাকাউন্ট খোলা (sign-up) নেই।</p>' +
+      '<p class="sub">শুধু Admin-এর যোগ করা Editor/Admin লগইন করে এডিট করতে পারবেন; বাকি সবাই Reader হিসেবে login ছাড়াই দেখতে পারবেন। এখানে নতুন অ্যাকাউন্ট খোলা (sign-up) নেই।</p>' +
       '<form id="loginForm">' +
       field("ইমেইল", input("email", "", "email")) +
       field("পাসওয়ার্ড", input("password", "", "password")) +

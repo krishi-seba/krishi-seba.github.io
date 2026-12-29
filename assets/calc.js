@@ -111,6 +111,7 @@
       address: String(input.address || "").trim(),
       opening_due: round2(num(input.opening_due)),
       note: String(input.note || "").trim(),
+      rates: (input.rates && typeof input.rates === "object") ? input.rates : {},
     };
   }
   function normalizeWork(input, today) {
