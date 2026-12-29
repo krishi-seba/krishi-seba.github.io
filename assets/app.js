@@ -815,7 +815,7 @@
   }
   function logout() {
     localStorage.removeItem("krishi-seba-session");
-    state.role = null; state.customers = []; state.works = []; state.payments = [];
+    state.role = "Reader"; state.email = "";
     refresh();
   }
   function errToast(e) { toast("সমস্যা: " + (e && e.message ? e.message : e)); }
@@ -828,10 +828,10 @@
       banner.textContent = "⚠️ ডেমো / লোকাল মোড — তথ্য শুধু এই ব্রাউজারেই আছে, অন্য কারো সঙ্গে share হচ্ছে না। Supabase যুক্ত করলেই সবাই একই হিসাব দেখবেন।";
     } else banner.hidden = true;
 
-    $("#topActions").innerHTML = state.role
-      ? '<span class="badge">' + esc(state.role) + "</span>" +
-        (ONLINE ? '<button class="btn small ghost" id="logoutBtn">লগআউট</button>' : "")
-      : (ONLINE ? '<button class="btn small" id="loginBtn">লগইন</button>' : "");
+    var loggedIn = ONLINE && !!session();
+    $("#topActions").innerHTML = '<span class="badge">' + esc(state.role || "Reader") + "</span>" +
+      (loggedIn ? '<button class="btn small ghost" id="logoutBtn">লগআউট</button>'
+                : ONLINE ? '<button class="btn small" id="loginBtn">লগইন</button>' : "");
     var lb = $("#loginBtn"); if (lb) lb.onclick = loginModal;
     var lo = $("#logoutBtn"); if (lo) lo.onclick = logout;
 
