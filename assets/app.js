@@ -19,7 +19,7 @@
     expenseMachine: "", dueFilter: "",
     demoRole: "Admin",
     loaded: false, customerView: null, customerNotFound: false,
-    bigFont: false,
+    bigFont: false, cacheAt: 0, pending: 0, syncing: false, fromCache: false,
   };
 
   var DEFAULT_CONTACT = {
@@ -75,6 +75,13 @@
   }
   function today() { return new Date().toISOString().slice(0, 10); }
   function uid() { return "id-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+      var r = Math.random() * 16 | 0;
+      return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+    });
+  }
   function canEdit() { return state.role === "Admin" || state.role === "Editor"; }
   function genCode() {
     var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "";
@@ -138,7 +145,154 @@
     return api("/rest/v1/rpc/" + name, { method: "POST", body: args || {} });
   }
 
-  function loadAll() {
+
+  /* ---------- offline: data cache + entry queue ----------
+     শেষ সফল হিসাব localStorage-এ থাকে; offline-এ সেটাই দেখায়।
+     offline এন্ট্রি queue-তে জমে, internet এলেই নিজে নিজে সেভ হয়।
+     নতুন row-র id client-ই UUID বানায়, তাই offline গ্রাহকের কাজও
+     একই id ধরে queue-তে থাকতে পারে — sync-এ id বদলাতে হয় না। */
+  var CACHE_KEY = "krishi-seba-cache-v1", QUEUE_KEY = "krishi-seba-queue-v1";
+  function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function getQueue() { var q = lsGet(QUEUE_KEY); return Array.isArray(q) ? q : []; }
+  function setQueue(q) { lsSet(QUEUE_KEY, q); state.pending = q.length; }
+  function cacheSnapshot(keepAt) {
+    if (!ONLINE) return;
+    var prev = lsGet(CACHE_KEY) || {};
+    var snap = {
+      at: keepAt && prev.at ? prev.at : Date.now(),
+      email: state.email || prev.email || "", role: state.role,
+      customers: state.customers, works: state.works, payments: state.payments,
+      expenses: state.expenses, members: state.members, settings: state.settings,
+      customerView: state.customerView, customerCode: grahakParam(),
+    };
+    // ছবিসহ বড় হলে quota শেষ হতে পারে — ছবি ছাড়া আবার চেষ্টা
+    if (!lsSet(CACHE_KEY, snap)) {
+      snap.customers = (snap.customers || []).map(function (c) {
+        var x = Object.assign({}, c); delete x.photo; return x;
+      });
+      lsSet(CACHE_KEY, snap);
+    }
+    state.cacheAt = snap.at;
+  }
+  function restoreCache() {
+    var snap = lsGet(CACHE_KEY);
+    if (!snap) return false;
+    var code = grahakParam(), s = session();
+    state.settings = snap.settings || state.settings;
+    state.cacheAt = snap.at || 0; state.fromCache = true;
+    if (code) {
+      if (snap.customerCode === code && snap.customerView) {
+        state.customerView = snap.customerView; state.role = null;
+      } else state.customerNotFound = true;
+      state.loaded = true; return true;
+    }
+    if (s && snap.role && (snap.email === ((s.user && s.user.email) || "") || !snap.email)) {
+      state.role = snap.role; state.email = snap.email || state.email;
+      state.customers = snap.customers || []; state.works = snap.works || [];
+      state.payments = snap.payments || []; state.expenses = snap.expenses || [];
+      state.members = snap.members || [];
+    } else state.role = null;
+    state.loaded = true; return true;
+  }
+  function applyLocalSave(table, row) {
+    var list = state[table], i = list.findIndex(function (x) { return x.id === row.id; });
+    if (i >= 0) list[i] = Object.assign({}, list[i], row); else list.push(row);
+  }
+  function applyLocalDelete(table, id) {
+    state[table] = state[table].filter(function (x) { return x.id !== id; });
+    if (table === "customers") {
+      state.works = state.works.filter(function (w) { return w.customer_id !== id; });
+      state.payments = state.payments.filter(function (x) { return x.customer_id !== id; });
+    }
+  }
+  function queueItem(item) {
+    item.qid = uuid(); item.ts = Date.now(); item.tries = 0;
+    setQueue(C.enqueue(getQueue(), item));
+    cacheSnapshot(true);
+    toast("📴 offline — এন্ট্রি ফোনে জমা আছে, internet এলেই সেভ হবে (⏳ " + state.pending + "টি বাকি)");
+    render();
+  }
+  function sendSave(table, row, op) {
+    function send(body) {
+      if (op === "create") {
+        return api("/rest/v1/" + table, { method: "POST", body: body, prefer: "return=representation" })
+          .then(function (r) { return r && r[0]; })
+          .catch(function (e) {
+            // আগেই সেভ হয়ে গেছে (duplicate id) — update হিসেবে পাঠাও
+            if (/duplicate|already exists|409/i.test(String(e.message || e))) {
+              return api("/rest/v1/" + table + "?id=eq." + encodeURIComponent(body.id),
+                { method: "PATCH", body: body, prefer: "return=representation" })
+                .then(function (r) { return r && r[0]; });
+            }
+            throw e;
+          });
+      }
+      return api("/rest/v1/" + table + "?id=eq." + encodeURIComponent(body.id),
+        { method: "PATCH", body: body, prefer: "return=representation" })
+        .then(function (r) {
+          if (r && r[0]) return r[0];
+          // row server-এ নেই (offline তৈরি, create queue হারিয়েছে) — তৈরি করে দাও
+          return api("/rest/v1/" + table, { method: "POST", body: body, prefer: "return=representation" })
+            .then(function (r2) { return r2 && r2[0]; });
+        });
+    }
+    return send(row).catch(function (e) {
+      var msg = String(e && e.message || e);
+      var retry = Object.assign({}, row), changed = false;
+      ["service", "code", "photo", "land_info"].forEach(function (k) {
+        if (k in retry && new RegExp(k, "i").test(msg)) { delete retry[k]; changed = true; }
+      });
+      if (!changed) throw e;
+      return send(retry);
+    });
+  }
+  function sendSettingsBody(body) {
+    return api("/rest/v1/settings?id=eq.1", { method: "PATCH", body: body, prefer: "return=representation" })
+      .catch(function (e) {
+        if (!/contact|season_months/i.test(String(e && e.message || e))) throw e;
+        var b = Object.assign({}, body); delete b.contact; delete b.season_months;
+        return api("/rest/v1/settings?id=eq.1", { method: "PATCH", body: b, prefer: "return=representation" });
+      });
+  }
+  function syncQueue() {
+    var q = getQueue();
+    state.pending = q.length;
+    if (!ONLINE || !q.length || state.syncing || !navigator.onLine || !session()) return Promise.resolve();
+    state.syncing = true; render();
+    var chain = Promise.resolve(), failed = null;
+    q.slice().forEach(function (item) {
+      chain = chain.then(function () {
+        if (failed) return null;
+        var job;
+        if (item.kind === "save") job = sendSave(item.table, item.row, item.op);
+        else if (item.kind === "delete") {
+          job = api("/rest/v1/" + item.table + "?id=eq." + encodeURIComponent(item.id), { method: "DELETE" })
+            .catch(function (e) { if (!/404|not found/i.test(String(e.message || e))) throw e; });
+        } else job = sendSettingsBody(item.body);
+        return job.then(function () {
+          setQueue(getQueue().filter(function (x) { return x.qid !== item.qid; }));
+        }).catch(function (e) {
+          failed = e;
+          var rest = getQueue().map(function (x) {
+            if (x.qid === item.qid) { x.tries = (x.tries || 0) + 1; x.error = String(e.message || e); }
+            return x;
+          });
+          setQueue(rest);
+        });
+      });
+    });
+    return chain.then(function () {
+      state.syncing = false;
+      if (!failed && !getQueue().length) toast("✅ offline এন্ট্রি সব সেভ হয়েছে");
+      else if (failed && !C.isNetworkError(failed)) {
+        toast("⏳ " + state.pending + "টি এন্ট্রি সেভ বাকি — আবার চেষ্টা বোতাম চাপুন");
+      }
+      return loadAll().then(render).catch(function () { render(); });
+    });
+  }
+
+  function loadAllOnline() {
     var code = grahakParam();
     if (!ONLINE) {
       var d = demoLoad();
@@ -211,6 +365,27 @@
     });
   }
 
+  function applyQueueOverlay() {
+    getQueue().forEach(function (item) {
+      if (item.kind === "save" && state[item.table]) applyLocalSave(item.table, item.row);
+      else if (item.kind === "delete" && state[item.table]) applyLocalDelete(item.table, item.id);
+      else if (item.kind === "settings") Object.assign(state.settings, item.body);
+    });
+  }
+  function loadAll() {
+    if (!ONLINE) return loadAllOnline();
+    if (!navigator.onLine) {
+      if (restoreCache()) return Promise.resolve();
+      state.loaded = true; state.fromCache = true; return Promise.resolve();
+    }
+    return loadAllOnline().then(function () {
+      state.fromCache = false; applyQueueOverlay(); cacheSnapshot(false);
+    }).catch(function (e) {
+      if (restoreCache()) return;
+      throw e;
+    });
+  }
+
   /* CRUD — demo ও online একই interface; Reader-এর mutation এখানেও আটকানো,
      online-এ database RLS/RPC-তেও আটকানো। */
   function guardEdit() {
@@ -227,38 +402,41 @@
       } else { row.id = uid(); list.push(row); }
       demoSave(); return Promise.resolve(row);
     }
-    function send(body) {
-      if (body.id) {
-        return api("/rest/v1/" + table + "?id=eq." + encodeURIComponent(body.id),
-          { method: "PATCH", body: body, prefer: "return=representation" })
-          .then(function (r) { return r && r[0]; });
-      }
-      return api("/rest/v1/" + table,
-        { method: "POST", body: body, prefer: "return=representation" })
-        .then(function (r) { return r && r[0]; });
+    var isNew = !row.id;
+    if (isNew) row.id = uuid();   // client UUID — offline-ও একই id থাকে
+    var op = isNew ? "create" : "update";
+    if (!navigator.onLine) {
+      applyLocalSave(table, row);
+      queueItem({ kind: "save", table: table, op: op, row: row });
+      return Promise.resolve(row);
     }
-    return send(row).catch(function (e) {
-      // migration আগের database: নতুন column (expenses.service / customers.code) ছাড়া আবার চেষ্টা
-      var msg = String(e && e.message || e);
-      var retry = Object.assign({}, row), changed = false;
-      ["service", "code", "photo", "land_info"].forEach(function (k) {
-        if (k in retry && new RegExp(k, "i").test(msg)) { delete retry[k]; changed = true; }
-      });
-      if (!changed) throw e;
-      return send(retry);
+    return sendSave(table, row, op).then(function (saved) {
+      applyLocalSave(table, saved || row); cacheSnapshot(false);
+      return saved || row;
+    }).catch(function (e) {
+      if (!C.isNetworkError(e)) throw e;
+      applyLocalSave(table, row);
+      queueItem({ kind: "save", table: table, op: op, row: row });
+      return row;
     });
   }
   function deleteRow(table, id) {
     if (!guardEdit()) return Promise.reject(new Error("read_only"));
     if (!ONLINE) {
-      state[table] = state[table].filter(function (x) { return x.id !== id; });
-      if (table === "customers") {
-        state.works = state.works.filter(function (w) { return w.customer_id !== id; });
-        state.payments = state.payments.filter(function (p) { return p.customer_id !== id; });
-      }
-      demoSave(); return Promise.resolve();
+      applyLocalDelete(table, id); demoSave(); return Promise.resolve();
     }
-    return api("/rest/v1/" + table + "?id=eq." + encodeURIComponent(id), { method: "DELETE" });
+    if (!navigator.onLine) {
+      applyLocalDelete(table, id);
+      queueItem({ kind: "delete", table: table, id: id });
+      return Promise.resolve();
+    }
+    return api("/rest/v1/" + table + "?id=eq." + encodeURIComponent(id), { method: "DELETE" })
+      .then(function () { applyLocalDelete(table, id); cacheSnapshot(false); })
+      .catch(function (e) {
+        if (!C.isNetworkError(e)) throw e;
+        applyLocalDelete(table, id);
+        queueItem({ kind: "delete", table: table, id: id });
+      });
   }
   function saveSettings() {
     if (!guardEdit()) return Promise.reject(new Error("read_only"));
@@ -266,16 +444,15 @@
     var body = { rates: state.settings.rates, phone: state.settings.phone,
                  address: state.settings.address, contact: state.settings.contact || {},
                  season_months: state.settings.season_months || {} };
-    return api("/rest/v1/settings?id=eq.1", {
-      method: "PATCH", body: body, prefer: "return=representation",
-    }).catch(function (e) {
-      // contact column not migrated yet: save legacy fields, keep defaults on screen
-      if (!/contact|season_months/i.test(String(e && e.message || e))) throw e;
-      delete body.contact; delete body.season_months;
-      return api("/rest/v1/settings?id=eq.1", {
-        method: "PATCH", body: body, prefer: "return=representation",
+    if (!navigator.onLine) {
+      queueItem({ kind: "settings", body: body });
+      return Promise.resolve();
+    }
+    return sendSettingsBody(body).then(function () { cacheSnapshot(false); })
+      .catch(function (e) {
+        if (!C.isNetworkError(e)) throw e;
+        queueItem({ kind: "settings", body: body });
       });
-    });
   }
   function refresh() { return loadAll().then(render); }
 
@@ -902,9 +1079,8 @@
     if (!customer || !customer.code) {
       return '<div class="qr-box"><div class="sub">গ্রাহক কোড তৈরি হলে এখানে QR আসবে — Admin গ্রাহকের পেজ থেকে কোড তৈরি করবেন</div></div>';
     }
-    var src = "https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=" +
-      encodeURIComponent(customerUrl(customer));
-    return '<div class="qr-box"><img src="' + esc(src) + '" alt="গ্রাহকের হিসাবের QR code" width="140" height="140">' +
+    var svg = window.KrishiQR ? window.KrishiQR.svg(customerUrl(customer), 140) : "";
+    return '<div class="qr-box">' + svg +
       '<div class="sub">QR scan করলে গ্রাহক শুধু নিজের হিসাব দেখবেন • কোড: ' + esc(customer.code) + "</div></div>";
   }
 
@@ -1571,10 +1747,36 @@
   }
   function logout() {
     localStorage.removeItem("krishi-seba-session");
+    try { localStorage.removeItem(CACHE_KEY); } catch (e) {}
+    state.cacheAt = 0;
     state.role = null; state.email = ""; state.customers = []; state.works = []; state.payments = []; state.expenses = [];
     refresh();
   }
   function errToast(e) { toast("সমস্যা: " + (e && e.message ? e.message : e)); }
+
+  /* ---------- App install ---------- */
+  var installPrompt = null;
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault(); installPrompt = e; render();
+  });
+  window.addEventListener("appinstalled", function () { installPrompt = null; render(); });
+  function isStandalone() {
+    return window.matchMedia && window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true;
+  }
+  function installApp() {
+    if (installPrompt) {
+      installPrompt.prompt();
+      installPrompt.userChoice.then(function () { installPrompt = null; render(); });
+      return;
+    }
+    modal("<h2>📱 App install করুন</h2>" +
+      '<p>ফোনে app-এর মতো রাখলে internet ছাড়াও খুলবে, হিসাবও ফোনে জমা থাকবে।</p>' +
+      '<p><b>Android (Chrome):</b> উপরের ডানদিকের ⋮ মেনু → <b>Install app</b> / <b>Home screen-এ যোগ করুন</b></p>' +
+      '<p><b>iPhone (Safari):</b> নিচের Share বোতাম → <b>Add to Home Screen</b></p>' +
+      '<div class="row"><button class="btn" id="closeM">বুঝেছি</button></div>');
+    $("#closeM").onclick = closeModal;
+  }
 
   /* ---------- Render ---------- */
   function skeletonHtml() {
@@ -1586,9 +1788,20 @@
   function render() {
     document.body.classList.toggle("big-font", !!state.bigFont);
     var banner = $("#modeBanner");
+    state.pending = ONLINE ? getQueue().length : 0;
+    var cacheTime = state.cacheAt
+      ? new Date(state.cacheAt).toLocaleString("bn-BD", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
+      : "";
     if (!navigator.onLine) {
       banner.hidden = false;
-      banner.textContent = "📴 ইন্টারনেট নেই — সংযোগ ফিরলেই হিসাব আবার লোড হবে।";
+      banner.innerHTML = "📴 offline — শেষ হালনাগাদ " + esc(cacheTime || "জানা নেই") +
+        (state.pending ? " • ⏳ " + state.pending + "টি এন্ট্রি সেভ বাকি" : "") +
+        "। এন্ট্রি ফোনে জমা থাকবে, internet এলেই সেভ হবে।";
+    } else if (state.pending) {
+      banner.hidden = false;
+      banner.innerHTML = "⏳ " + state.pending + "টি এন্ট্রি সেভ বাকি " +
+        (state.syncing ? "(সেভ হচ্ছে…)" : '<button class="btn small" id="syncRetry">আবার চেষ্টা করুন</button>');
+      var sr = $("#syncRetry"); if (sr) sr.onclick = function () { syncQueue(); };
     } else if (!ONLINE) {
       banner.hidden = false;
       banner.textContent = "⚠️ ডেমো / লোকাল মোড — তথ্য শুধু এই ব্রাউজারেই আছে।";
@@ -1597,6 +1810,8 @@
     var loggedIn = ONLINE && !!session();
     $("#topActions").innerHTML =
       '<button class="btn small secondary" id="bigFontBtn" aria-pressed="' + !!state.bigFont + '">অ+ বড় হরফ</button>' +
+      (!isStandalone() ? '<button class="btn small secondary" id="installBtn">📱 App install করুন</button>' : "") +
+      (state.pending ? '<span class="badge gold">⏳ ' + state.pending + "টি সেভ বাকি</span>" : "") +
       (canEdit() ? '<span class="badge">' + esc(state.role) + "</span>" : "") +
       (loggedIn ? '<button class="btn small ghost" id="logoutBtn">লগআউট</button>'
                 : ONLINE ? '<button class="btn small" id="loginBtn">লগইন</button>' : "");
@@ -1605,6 +1820,7 @@
       try { localStorage.setItem("krishi-big-font", state.bigFont ? "1" : ""); } catch (e) {}
       render();
     };
+    var ib = $("#installBtn"); if (ib) ib.onclick = installApp;
     var lb = $("#loginBtn"); if (lb) lb.onclick = loginModal;
     var lo = $("#logoutBtn"); if (lo) lo.onclick = logout;
 
@@ -1626,12 +1842,16 @@
     else viewHome();
   }
   window.addEventListener("offline", render);
-  window.addEventListener("online", function () { refresh().catch(errToast); });
+  window.addEventListener("online", function () {
+    syncQueue().then(function () { return refresh(); }).catch(errToast);
+  });
   try { state.bigFont = !!localStorage.getItem("krishi-big-font"); } catch (e) {}
 
   if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
     navigator.serviceWorker.register("sw.js").catch(function () {});
   }
+  state.pending = ONLINE ? getQueue().length : 0;
   render();
-  loadAll().then(render).catch(function (e) { state.loaded = true; render(); errToast(e); });
+  loadAll().then(render).then(function () { return syncQueue(); })
+    .catch(function (e) { state.loaded = true; render(); errToast(e); });
 })();

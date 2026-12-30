@@ -243,6 +243,42 @@
     };
   }
 
+
+  /* ---------- offline entry queue (pure logic, testable) ---------- */
+  function isNetworkError(e) {
+    if (!e) return false;
+    if (typeof navigator !== "undefined" && navigator && navigator.onLine === false) return true;
+    var m = String(e.message || e);
+    return /failed to fetch|networkerror|network request failed|load failed|fetch failed|err_internet|err_network|err_connection|timeout|timed out/i.test(m);
+  }
+  /* queue-তে item যোগ; settings একটাই থাকে (শেষটা), offline-এ তৈরি row
+     মুছলে তার create/update ও তার ওপর নির্ভরশীল item বাদ (server-এ যাওয়ার দরকার নেই) */
+  function enqueue(queue, item) {
+    var q = (queue || []).slice();
+    if (item.kind === "settings") {
+      q = q.filter(function (x) { return x.kind !== "settings"; });
+      q.push(item); return q;
+    }
+    if (item.kind === "delete") {
+      var hadCreate = q.some(function (x) {
+        return x.kind === "save" && x.op === "create" && x.table === item.table &&
+               x.row && x.row.id === item.id;
+      });
+      if (hadCreate) {
+        return q.filter(function (x) {
+          if (x.kind === "save" && x.table === item.table && x.row && x.row.id === item.id) return false;
+          if (item.table === "customers" && x.kind === "save" && x.row && x.row.customer_id === item.id) return false;
+          return true;
+        });
+      }
+      q = q.filter(function (x) {
+        return !(x.kind === "save" && x.table === item.table && x.row && x.row.id === item.id);
+      });
+      q.push(item); return q;
+    }
+    q.push(item); return q;
+  }
+
   return {
     SERVICES: SERVICES, SEASONS: SEASONS, num: num, round2: round2,
     tractorTotals: tractorTotals, workBill: workBill, workQtyLabel: workQtyLabel,
@@ -254,5 +290,6 @@
     seasonLabel: seasonLabel, machineLabel: machineLabel,
     seasonBreakdown: seasonBreakdown, machineTotals: machineTotals,
     reportTotals: reportTotals,
+    isNetworkError: isNetworkError, enqueue: enqueue,
   };
 });
