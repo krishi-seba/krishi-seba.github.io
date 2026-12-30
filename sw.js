@@ -1,8 +1,10 @@
-/* কৃষি সেবা — PWA service worker: app shell cache, Supabase API কখনো নয় */
-var CACHE = "krishi-seba-v1";
+/* কৃষি সেবা — PWA service worker
+   App shell precache + stale-while-revalidate; offline-এ cached shell।
+   Supabase API/auth কখনো cache নয় (হিসাব app নিজে localStorage-এ রাখে)। */
+var CACHE = "krishi-seba-v2";
 var SHELL = [
   ".", "index.html", "manifest.json",
-  "assets/styles.css", "assets/config.js", "assets/calc.js", "assets/app.js",
+  "assets/styles.css", "assets/config.js", "assets/calc.js", "assets/qr.js", "assets/app.js",
   "assets/logo.jpeg", "assets/icon-192.png", "assets/icon-512.png",
 ];
 self.addEventListener("install", function (e) {
@@ -17,12 +19,31 @@ self.addEventListener("activate", function (e) {
 });
 self.addEventListener("fetch", function (e) {
   var url = new URL(e.request.url);
-  // Supabase API / auth / QR ছবি — সবসময় network, cache নয়
-  if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (e.request.method !== "GET") return;
+  var isFont = url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
+  if (url.origin !== self.location.origin && !isFont) return; // Supabase ইত্যাদি: network only
+  // পেজ navigation: network আগে, offline হলে cached shell (যেকোনো ?grahak= লিংকেও)
+  if (e.request.mode === "navigate") {
+    e.respondWith(
+      fetch(e.request).then(function (res) {
+        if (res && res.ok) {
+          var copy = res.clone();
+          caches.open(CACHE).then(function (c) { c.put("index.html", copy); });
+        }
+        return res;
+      }).catch(function () {
+        return caches.match("index.html").then(function (hit) {
+          return hit || caches.match(".");
+        });
+      })
+    );
+    return;
+  }
+  // বাকি shell/font: stale-while-revalidate
   e.respondWith(
     caches.match(e.request).then(function (hit) {
       var net = fetch(e.request).then(function (res) {
-        if (res && res.ok) {
+        if (res && (res.ok || res.type === "opaque")) {
           var copy = res.clone();
           caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
         }
