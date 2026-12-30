@@ -11,13 +11,13 @@
 
   var state = {
     tab: "home",
-    role: null,          // Admin | Editor | Reader | null (public)
-    email: "",
+    role: null,          // Owner | Admin | Employee | null (public)
+    email: "", memberName: "", permissions: null, activity: [],
     customers: [], works: [], payments: [], expenses: [], members: [],
-    settings: { rates: {}, phone: "", address: "", contact: {} },
+    settings: { rates: {}, phone: "", address: "", contact: {}, app_settings: {} },
     search: "", reportKind: "monthly", reportPeriod: "", workSeason: "", expenseSeason: "",
     expenseMachine: "", dueFilter: "",
-    demoRole: "Admin",
+    demoRole: "Owner",
     loaded: false, customerView: null, customerNotFound: false,
     bigFont: false, cacheAt: 0, pending: 0, syncing: false, fromCache: false,
   };
@@ -71,7 +71,9 @@
   }
   function bn(n) {
     var v = C.round2(n);
-    return "৳" + v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+    var sym = "৳";
+    try { sym = appSettings().financial.currency || "৳"; } catch (e) {}
+    return sym + v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
   }
   function today() { return new Date().toISOString().slice(0, 10); }
   function uid() { return "id-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -82,7 +84,7 @@
       return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
     });
   }
-  function canEdit() { return state.role === "Admin" || state.role === "Editor"; }
+  function canEdit() { return !!state.role && C.permissionsFor(state.role, state.permissions).can_edit; }
   function genCode() {
     var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "";
     for (var i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
@@ -91,7 +93,86 @@
   function grahakParam() {
     try { return new URLSearchParams(location.search).get("grahak") || ""; } catch (e) { return ""; }
   }
-  function isAdmin() { return state.role === "Admin"; }
+  function isOwner() { return state.role === "Owner"; }
+  function isAdmin() { return state.role === "Owner" || state.role === "Admin"; }
+  function perms() { return C.permissionsFor(state.role, state.permissions); }
+  function canViewAccounts() { return isAdmin() || perms().can_view_accounts; }
+  function canDelete() { return isOwner() || perms().can_delete; }
+  function canReports() { return isAdmin() || perms().can_reports; }
+  function canSettings() { return isAdmin() || perms().can_settings; }
+  function allowedService(key) { return C.canService(state.role, state.permissions, key); }
+  var APP_VERSION = "2.0.0";
+  var DEFAULT_APP_SETTINGS = {
+    org: { name: "কৃষি সেবা", slogan: "আধুনিক কৃষির বিশ্বস্ত সঙ্গী", owner: "", address: "", mobile: "", email: "", logo: "" },
+    services: {}, // key -> {name, unit, default_rate, enabled}
+    financial: { currency: "৳", discount_percent: 0, discount_amount: 0, advance_note: "", due_note: "",
+      payment_methods: ["নগদ", "bKash", "Nagad", "ব্যাংক"],
+      income_categories: ["সেবা আয়", "অন্যান্য আয়"],
+      expense_categories: ["ডিজেল", "মেরামত", "শ্রমিক", "ড্রাইভিং খরচ", "অন্যান্য"] },
+    memo: { template: "classic", show_logo: true, prefix: "KS-", next_serial: 1, copy_label: "কাস্টমার কপি", show_signature: true, print_note: "" },
+    notifications: { new_work: true, payment: true, due_reminder: true, daily_summary: true, backup: true },
+    backup: { auto_reminder_days: 7, last_backup_at: "" },
+    about: { developer: "", privacy: "", terms: "", support: "" },
+  };
+  function appSettings() {
+    var saved = (state.settings && state.settings.app_settings) || {};
+    function merge(d, v) {
+      var out = Array.isArray(d) ? d.slice() : Object.assign({}, d);
+      if (v && typeof v === "object") Object.keys(v).forEach(function (k) {
+        out[k] = (d && d[k] && typeof d[k] === "object" && !Array.isArray(d[k]) && v[k] && typeof v[k] === "object")
+          ? merge(d[k], v[k]) : v[k];
+      });
+      return out;
+    }
+    return merge(DEFAULT_APP_SETTINGS, saved);
+  }
+  function setAppSettings(next) { state.settings.app_settings = next; }
+  function orgInfo() { var o = appSettings().org; return o; }
+  function svcCfg(key) {
+    var base = C.SERVICES.filter(function (x) { return x.key === key; })[0] || {};
+    var c = (appSettings().services || {})[key] || {};
+    return { key: key, icon: base.icon || "🧰", label: clean(c.name) || base.label || key,
+      unit: clean(c.unit) || base.unit || "", default_rate: C.num(c.default_rate),
+      enabled: c.enabled !== false };
+  }
+  function enabledServices() { return C.SERVICES.map(function (x) { return svcCfg(x.key); }).filter(function (x) { return x.enabled; }); }
+  /* per-device prefs: ভাষা, dark, তারিখ, font, theme, PIN */
+  var PREF_KEY = "krishi-seba-prefs-v1";
+  function prefs() {
+    var d = { lang: "bn", dark: false, dateFormat: "dmy", fontScale: "normal", theme: "#14532d", pinHash: "", webauthnId: "" };
+    try { return Object.assign(d, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch (e) { return d; }
+  }
+  function savePrefs(patch) {
+    var p = Object.assign(prefs(), patch);
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) {}
+    applyPrefs(); return p;
+  }
+  function applyPrefs() {
+    var p = prefs();
+    document.body.classList.toggle("dark", !!p.dark);
+    document.body.classList.toggle("font-large", p.fontScale === "large");
+    document.body.classList.toggle("font-small", p.fontScale === "small");
+    document.documentElement.style.setProperty("--green", p.theme || "#14532d");
+    document.documentElement.lang = p.lang === "en" ? "en" : "bn";
+  }
+  function fmtDate(d) {
+    var s = String(d || "").slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    var a = s.split("-"), f = prefs().dateFormat;
+    return f === "ymd" ? s : f === "mdy" ? a[1] + "/" + a[2] + "/" + a[0] : a[2] + "/" + a[1] + "/" + a[0];
+  }
+  var I18N = { home: ["হোম","Home"], customers: ["গ্রাহক","Customers"], works: ["কাজ","Works"],
+    expenses: ["খরচ","Expenses"], reports: ["রিপোর্ট","Reports"], settings: ["সেটিংস","Settings"] };
+  function t(key) { var v = I18N[key]; return v ? v[prefs().lang === "en" ? 1 : 0] : key; }
+  function logActivity(action, detail) {
+    if (!ONLINE || !session()) return;
+    rpc("log_activity", { p_action: action, p_detail: String(detail || "") }).catch(function () {});
+  }
+  function notifyBrowser(title, body) {
+    try {
+      if ("Notification" in window && Notification.permission === "granted")
+        new Notification(title, { body: body || "" });
+    } catch (e) {}
+  }
   function toast(msg) {
     var t = $("#toast"); t.textContent = msg; t.hidden = false;
     setTimeout(function () { t.hidden = true; }, 2600);
@@ -161,7 +242,7 @@
     var prev = lsGet(CACHE_KEY) || {};
     var snap = {
       at: keepAt && prev.at ? prev.at : Date.now(),
-      email: state.email || prev.email || "", role: state.role,
+      email: state.email || prev.email || "", role: state.role, permissions: state.permissions,
       customers: state.customers, works: state.works, payments: state.payments,
       expenses: state.expenses, members: state.members, settings: state.settings,
       customerView: state.customerView, customerCode: grahakParam(),
@@ -188,7 +269,7 @@
       state.loaded = true; return true;
     }
     if (s && snap.role && (snap.email === ((s.user && s.user.email) || "") || !snap.email)) {
-      state.role = snap.role; state.email = snap.email || state.email;
+      state.role = C.normalizeRole(snap.role); state.permissions = snap.permissions || null; state.email = snap.email || state.email;
       state.customers = snap.customers || []; state.works = snap.works || [];
       state.payments = snap.payments || []; state.expenses = snap.expenses || [];
       state.members = snap.members || [];
@@ -240,7 +321,7 @@
     return send(row).catch(function (e) {
       var msg = String(e && e.message || e);
       var retry = Object.assign({}, row), changed = false;
-      ["service", "code", "photo", "land_info"].forEach(function (k) {
+      ["service", "code", "photo", "land_info", "discount_percent", "discount_amount", "payment_method", "memo_no", "created_by"].forEach(function (k) {
         if (k in retry && new RegExp(k, "i").test(msg)) { delete retry[k]; changed = true; }
       });
       if (!changed) throw e;
@@ -250,8 +331,8 @@
   function sendSettingsBody(body) {
     return api("/rest/v1/settings?id=eq.1", { method: "PATCH", body: body, prefer: "return=representation" })
       .catch(function (e) {
-        if (!/contact|season_months/i.test(String(e && e.message || e))) throw e;
-        var b = Object.assign({}, body); delete b.contact; delete b.season_months;
+        if (!/contact|season_months|app_settings/i.test(String(e && e.message || e))) throw e;
+        var b = Object.assign({}, body); delete b.contact; delete b.season_months; delete b.app_settings;
         return api("/rest/v1/settings?id=eq.1", { method: "PATCH", body: b, prefer: "return=representation" });
       });
   }
@@ -309,6 +390,9 @@
         state.loaded = true; return Promise.resolve();
       }
       if (state.demoRole === "Reader") { state.role = null; state.loaded = true; return Promise.resolve(); }
+      state.permissions = state.demoRole === "Employee"
+        ? { services: ["tractor","threshing"], can_view_accounts: false, can_edit: true, can_delete: false }
+        : null;
       state.customers = d.customers; state.works = d.works;
       state.payments = d.payments; state.expenses = d.expenses || [];
       state.members = d.members;
@@ -322,7 +406,7 @@
         rpc("public_info").catch(function () { return null; }),
         rpc("customer_view", { p_code: code }).catch(function () { return null; }),
       ]).then(function (res) {
-        if (res[0]) state.settings = { rates: {}, phone: "", address: "", contact: res[0].contact || {}, season_months: res[0].season_months || {} };
+        if (res[0]) state.settings = { rates: {}, phone: "", address: "", contact: res[0].contact || {}, season_months: res[0].season_months || {}, app_settings: res[0].app_settings || {} };
         if (res[1] && res[1].found) state.customerView = res[1];
         else state.customerNotFound = true;
         state.loaded = true;
@@ -333,34 +417,45 @@
       // সাধারণ পেজে হিসাব বন্ধ: শুধু যোগাযোগ তথ্য আসে, কোনো হিসাব নয়।
       state.role = null;
       return rpc("public_info").catch(function () { return null; }).then(function (info) {
-        if (info) state.settings = { rates: {}, phone: "", address: "", contact: info.contact || {}, season_months: info.season_months || {} };
+        if (info) state.settings = { rates: {}, phone: "", address: "", contact: info.contact || {}, season_months: info.season_months || {}, app_settings: info.app_settings || {} };
         state.loaded = true;
       });
     }
     state.email = (s.user && s.user.email) || "";
     return rpc("my_role").then(function (me) {
-      state.role = me && (me.role === "Admin" || me.role === "Editor") ? me.role : null;
-      if (!canEdit()) {
+      state.role = me ? C.normalizeRole(me.role) : null;
+      state.memberName = (me && me.name) || "";
+      state.permissions = (me && me.permissions) || null;
+      if (!state.role) {
         return rpc("public_info").catch(function () { return null; }).then(function (info) {
-          if (info) state.settings = { rates: {}, phone: "", address: "", contact: info.contact || {}, season_months: info.season_months || {} };
+          if (info) state.settings = { rates: {}, phone: "", address: "", contact: info.contact || {}, season_months: info.season_months || {}, app_settings: info.app_settings || {} };
           state.loaded = true;
         });
       }
+      var seeAccounts = canViewAccounts();
       return Promise.all([
-        api("/rest/v1/customers?select=*&order=created_at.asc"),
-        api("/rest/v1/works?select=*&order=date.desc,created_at.desc"),
-        api("/rest/v1/payments?select=*&order=date.desc,created_at.desc"),
-        api("/rest/v1/settings?select=*&id=eq.1"),
-        api("/rest/v1/expenses?select=*&order=date.desc,created_at.desc").catch(function () { return []; }),
+        api("/rest/v1/customers?select=*&order=created_at.asc").catch(function () { return []; }),
+        api("/rest/v1/works?select=*&order=date.desc,created_at.desc").catch(function () { return []; }),
+        seeAccounts ? api("/rest/v1/payments?select=*&order=date.desc,created_at.desc").catch(function () { return []; }) : Promise.resolve([]),
+        api("/rest/v1/settings?select=*&id=eq.1").catch(function () { return []; }),
+        seeAccounts ? api("/rest/v1/expenses?select=*&order=date.desc,created_at.desc").catch(function () { return []; }) : Promise.resolve([]),
+        rpc("public_info").catch(function () { return null; }),
       ]).then(function (res) {
         state.customers = res[0] || []; state.works = res[1] || [];
         state.payments = res[2] || []; state.expenses = res[4] || [];
         if (res[3] && res[3][0]) state.settings = res[3][0];
+        else if (res[5]) state.settings = { rates: {}, phone: "", address: "", contact: res[5].contact || {},
+          season_months: res[5].season_months || {}, app_settings: res[5].app_settings || {} };
+        // Employee: শুধু অনুমোদিত সেবার কাজ (RLS-ও একই নিয়ম)
+        if (state.role === "Employee")
+          state.works = state.works.filter(function (w) { return allowedService(w.service); });
         state.loaded = true;
-        if (isAdmin()) {
-          return rpc("list_members").then(function (m) { state.members = m || []; })
-            .catch(function () { state.members = []; });
-        }
+        var jobs = [];
+        if (isAdmin()) jobs.push(rpc("list_members").then(function (m) { state.members = m || []; })
+          .catch(function () { state.members = []; }));
+        if (isAdmin()) jobs.push(rpc("list_activity", { p_limit: 100 })
+          .then(function (a) { state.activity = a || []; }).catch(function () { state.activity = []; }));
+        return Promise.all(jobs);
       });
     });
   }
@@ -388,12 +483,20 @@
 
   /* CRUD — demo ও online একই interface; Reader-এর mutation এখানেও আটকানো,
      online-এ database RLS/RPC-তেও আটকানো। */
-  function guardEdit() {
-    if (!canEdit()) { toast("শুধু Admin/Editor এডিট করতে পারবেন"); return false; }
+  function guardEdit(table, row) {
+    if (!canEdit()) { toast("আপনার এডিটের অনুমতি নেই"); return false; }
+    if (state.role === "Employee") {
+      if (table === "works" && row && !allowedService(row.service)) {
+        toast("এই সেবায় আপনার অনুমতি নেই"); return false;
+      }
+      if (table && table !== "works") { toast("কর্মচারী শুধু অনুমোদিত সেবার কাজ এন্ট্রি করতে পারবেন"); return false; }
+    }
     return true;
   }
   function saveRow(table, row) {
-    if (!guardEdit()) return Promise.reject(new Error("read_only"));
+    if (!guardEdit(table, row)) return Promise.reject(new Error("read_only"));
+    if (!row.id && (table === "works" || table === "payments" || table === "expenses") && !row.created_by)
+      row.created_by = state.email || "";
     if (!ONLINE) {
       var list = state[table];
       if (row.id) {
@@ -412,6 +515,10 @@
     }
     return sendSave(table, row, op).then(function (saved) {
       applyLocalSave(table, saved || row); cacheSnapshot(false);
+      logActivity(op + "_" + table, row.id || "");
+      var nt = appSettings().notifications;
+      if (table === "works" && nt.new_work) notifyBrowser("নতুন কাজ", C.serviceLabel(row));
+      if (table === "payments" && nt.payment) notifyBrowser("জমা এসেছে", bn(row.amount));
       return saved || row;
     }).catch(function (e) {
       if (!C.isNetworkError(e)) throw e;
@@ -421,7 +528,8 @@
     });
   }
   function deleteRow(table, id) {
-    if (!guardEdit()) return Promise.reject(new Error("read_only"));
+    if (!canDelete()) { toast("মুছে ফেলার অনুমতি নেই — Owner/Admin-কে বলুন"); return Promise.reject(new Error("no_delete")); }
+    if (!guardEdit(table, null)) return Promise.reject(new Error("read_only"));
     if (!ONLINE) {
       applyLocalDelete(table, id); demoSave(); return Promise.resolve();
     }
@@ -439,11 +547,12 @@
       });
   }
   function saveSettings() {
-    if (!guardEdit()) return Promise.reject(new Error("read_only"));
+    if (!canSettings()) { toast("সেটিংস বদলানোর অনুমতি নেই"); return Promise.reject(new Error("no_settings")); }
     if (!ONLINE) { demoSave(); return Promise.resolve(); }
     var body = { rates: state.settings.rates, phone: state.settings.phone,
                  address: state.settings.address, contact: state.settings.contact || {},
-                 season_months: state.settings.season_months || {} };
+                 season_months: state.settings.season_months || {},
+                 app_settings: state.settings.app_settings || {} };
     if (!navigator.onLine) {
       queueItem({ kind: "settings", body: body });
       return Promise.resolve();
@@ -510,10 +619,10 @@
     irrigation: "জমিতে সেচ", ricemill: "ধান ভাঙানো", other: "যন্ত্রের অন্য কাজ" };
   function serviceCards() {
     var booking = telHref(contactInfo().contacts[0].phone);
-    return '<div class="grid">' + C.SERVICES.map(function (s) {
+    return '<div class="grid">' + enabledServices().map(function (s) {
       return '<div class="svc-card"><div class="icon">' + s.icon + '</div>' +
         '<div class="name">' + esc(s.label) + '</div>' +
-        '<div class="unit">' + esc(SVC_LINE[s.key] || s.unit) + "</div>" +
+        '<div class="unit">' + esc(SVC_LINE[s.key] || s.unit) + (s.unit ? " • " + esc(s.unit) : "") + "</div>" +
         (booking ? '<a class="rate booking-call" href="' + esc(booking) + '">📞 বুকিংয়ের জন্য কল করুন</a>' : "") +
         "</div>";
     }).join("") + "</div>";
@@ -576,8 +685,8 @@
   }
   function viewPublic() {
     app.innerHTML =
-      '<section class="hero field-hero"><img class="hero-logo" src="assets/logo.jpeg" alt="কৃষি সেবা লোগো">' +
-      "<h1>কৃষি সেবা</h1><p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী</p>" +
+       '<section class="hero field-hero"><img class="hero-logo" src="' + esc(orgInfo().logo || "assets/logo.jpeg") + '" alt="লোগো">' +
+      "<h1>" + esc(orgInfo().name) + "</h1><p>" + esc(orgInfo().slogan) + "</p>" +
       "<p>ট্রাক্টর • মাড়াই • হারভেস্টার • সেচ • রাইস মিল</p></section>" +
       codeEntryHtml() + guideHtml() + calendarHtml() +
       "<h2>আমাদের সেবা</h2>" + serviceCards() + contactFooter() + stickyBarHtml();
@@ -587,8 +696,8 @@
   }
   function viewCustomerScoped() {
     if (state.customerNotFound || !state.customerView) {
-      app.innerHTML = '<section class="hero field-hero"><h1>কৃষি সেবা</h1>' +
-        "<p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী</p></section>" +
+      app.innerHTML = '<section class="hero field-hero"><h1>' + esc(orgInfo().name) + '</h1>' +
+        "<p>" + esc(orgInfo().slogan) + "</p></section>" +
         '<div class="card empty"><div style="font-size:44px">🔍</div>' +
         "<h3>এই গ্রাহক কোডে কোনো হিসাব পাওয়া যায়নি</h3>" +
         "<p>কোডটা ঠিক আছে কিনা দেখুন, নয়তো আমাদের কল করুন।</p>" +
@@ -602,7 +711,7 @@
     var due = t.currentDue;
     var seasons = ["সব সিজন"].concat(C.SEASONS).concat(["সিজন দেওয়া নেই"]);
     app.innerHTML =
-      '<section class="hero field-hero"><h1>কৃষি সেবা</h1><p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী</p></section>' +
+       '<section class="hero field-hero"><h1>' + esc(orgInfo().name) + '</h1><p>' + esc(orgInfo().slogan) + '</p></section>' +
       '<div class="card scoped"><div class="row">' + photoHtml(c, "cust-photo big") +
       '<div><div class="sub">গ্রাহক</div><h2>' + esc(c.name || "নামহীন গ্রাহক") + "</h2></div></div>" +
       landInfoHtml(c) +
@@ -647,14 +756,15 @@
     };
   }
   function viewHome() {
-    var html = '<section class="hero field-hero"><h1>কৃষি সেবা</h1>' +
-      "<p>আধুনিক কৃষির বিশ্বস্ত সঙ্গী</p></section>";
+    var html = '<section class="hero field-hero"><h1>' + esc(orgInfo().name) + '</h1>' +
+      "<p>" + esc(orgInfo().slogan) + "</p></section>";
     if (canEdit()) {
       html += '<div class="card"><h3>➕ আজকের কাজ যোগ করুন</h3><div class="quick-grid">' +
-        C.SERVICES.map(function (sv) {
+        enabledServices().filter(function (sv) { return state.role !== "Employee" || allowedService(sv.key); })
+        .map(function (sv) {
           return '<button class="quick-btn" data-quick="' + sv.key + '"><span>' + sv.icon + "</span>" + esc(sv.label) + "</button>";
         }).join("") + "</div>" +
-        '<div class="row"><button class="btn secondary" id="quickCustomer">➕ নতুন গ্রাহক</button></div></div>';
+        (state.role !== "Employee" ? '<div class="row"><button class="btn secondary" id="quickCustomer">➕ নতুন গ্রাহক</button></div>' : "") + "</div>";
     }
     var totalDue = state.customers.reduce(function (a, c) {
       return a + C.customerTotals(c, state.works, state.payments).currentDue;
@@ -679,7 +789,7 @@
       app.querySelectorAll("[data-quick]").forEach(function (b) {
         b.onclick = function () { workModal(null, null, b.getAttribute("data-quick")); };
       });
-      $("#quickCustomer").onclick = function () { customerModal(null); };
+      var qc = $("#quickCustomer"); if (qc) qc.onclick = function () { customerModal(null); };
     }
   }
   function kpi(label, value) {
@@ -699,7 +809,7 @@
       return true;
     });
     var html = '<div class="row"><h2 style="flex:1">👨‍🌾 গ্রাহক</h2>' +
-       '<button class="btn secondary" id="custPdf">📄 PDF</button>' + (canEdit() ? '<button class="btn" id="addCustomer">➕ গ্রাহক যোগ করুন</button>' : "") + "</div>" +
+       '<button class="btn secondary" id="custPdf">📄 PDF</button>' + (canEdit() && state.role !== "Employee" ? '<button class="btn" id="addCustomer">➕ গ্রাহক যোগ করুন</button>' : "") + "</div>" +
       '<input class="search big-search" id="custSearch" placeholder="🔍 নাম / মোবাইল দিয়ে খুঁজুন" value="' + esc(state.search) + '">' +
       '<div class="tabs">' + [["", "সবাই"], ["due", "🔴 বকেয়া আছে"], ["surplus", "🟢 উদ্বৃত্ত"]].map(function (f) {
         return '<button class="tab' + (state.dueFilter === f[0] ? " active" : "") + '" data-duefilter="' + f[0] + '">' + f[1] + "</button>";
@@ -738,7 +848,7 @@
     app.querySelectorAll("[data-duefilter]").forEach(function (b) {
       b.onclick = function () { state.dueFilter = b.getAttribute("data-duefilter"); viewCustomers(); };
     });
-    if (canEdit()) $("#addCustomer").onclick = function () { customerModal(null); };
+    if (canEdit() && state.role !== "Employee" && $("#addCustomer")) $("#addCustomer").onclick = function () { customerModal(null); };
     app.querySelectorAll("[data-view]").forEach(function (b) {
       b.onclick = function () { customerDetail(b.getAttribute("data-view")); };
     });
@@ -774,9 +884,9 @@
       '<button class="btn" id="combinedBill">🧾 একসাথে বিল</button>' +
       '<button class="btn secondary" id="seasonCardBtn">🌾 সিজন কার্ড</button>' +
       (canEdit() ? '<button class="btn secondary" id="addWorkFor">➕ কাজ যোগ</button>' +
-        '<button class="btn secondary" id="addPayFor">💰 জমা নিন</button>' +
-        '<button class="btn ghost" id="editCust">সম্পাদনা</button>' +
-        '<button class="btn red" id="delCust">মুছে ফেলুন</button>' : "") +
+        (state.role !== "Employee" ? '<button class="btn secondary" id="addPayFor">💰 জমা নিন</button>' +
+        '<button class="btn ghost" id="editCust">সম্পাদনা</button>' : "") +
+        (canDelete() ? '<button class="btn red" id="delCust">মুছে ফেলুন</button>' : "") : "") +
       '<button class="btn ghost" id="closeM">বন্ধ করুন</button></div>');
     $("#closeM").onclick = closeModal;
     $("#combinedBill").onclick = function () { showBill(c, t.works, t); };
@@ -790,9 +900,9 @@
     bindWorkRows();
     if (canEdit()) {
       $("#addWorkFor").onclick = function () { workModal(null, c.id); };
-      $("#addPayFor").onclick = function () { paymentModal(c.id); };
-      $("#editCust").onclick = function () { customerModal(c); };
-      $("#delCust").onclick = function () {
+      if ($("#addPayFor")) $("#addPayFor").onclick = function () { paymentModal(c.id); };
+      if ($("#editCust")) $("#editCust").onclick = function () { customerModal(c); };
+      if ($("#delCust")) $("#delCust").onclick = function () {
         if (!confirm("এই গ্রাহক ও তাঁর সব কাজ/জমা মুছে যাবে। নিশ্চিত?")) return;
         deleteRow("customers", c.id).then(function () { closeModal(); toast("মুছে ফেলা হয়েছে"); refresh(); })
           .catch(errToast);
@@ -849,6 +959,8 @@
       (ci.facebook ? "<br>Facebook: " + esc(ci.facebook) : "") + "</div>";
   }
   function signatureHtml() {
+    if (appSettings().memo.show_signature === false)
+      return '<div class="signature-row"><div>তারিখ: ' + esc(fmtDate(today())) + "</div></div>";
     return '<div class="signature-row"><div>তারিখ: ' + esc(today()) + "</div>" +
       '<div class="signature-box"><div class="signature-line"></div>কর্তৃপক্ষের স্বাক্ষর</div></div>';
   }
@@ -1030,7 +1142,7 @@
   function expenseModal(e) {
     var isNew = !e;
     e = e || { date: today() };
-    var cats = ["ডিজেল", "মেরামত", "শ্রমিক", "ড্রাইভিং খরচ", "অন্যান্য"];
+    var cats = appSettings().financial.expense_categories || ["ডিজেল", "মেরামত", "শ্রমিক", "ড্রাইভিং খরচ", "অন্যান্য"];
     var seasonOptions = '<option value="">— সিজন ছাড়া —</option>' + C.SEASONS.map(function (sn) {
       return '<option' + (sn === e.season ? " selected" : "") + ">" + esc(sn) + "</option>";
     }).join("");
@@ -1052,10 +1164,10 @@
       field("সিজন", '<select name="season">' + seasonOptions + "</select>") +
       "</div>" + field("নোট", '<textarea name="note" rows="2">' + esc(e.note || "") + "</textarea>") +
       '<div class="row"><button class="btn" type="submit">সেভ করুন</button>' +
-      (!isNew ? '<button class="btn red" type="button" id="delExp">মুছে ফেলুন</button>' : "") +
+      (!isNew && canDelete() ? '<button class="btn red" type="button" id="delExp">মুছে ফেলুন</button>' : "") +
       '<button class="btn ghost" type="button" id="cancelM">বাতিল</button></div></form>');
     $("#cancelM").onclick = closeModal;
-    if (!isNew) $("#delExp").onclick = function () {
+    if (!isNew && canDelete() && $("#delExp")) $("#delExp").onclick = function () {
       if (!confirm("এই খরচটি মুছে যাবে। নিশ্চিত?")) return;
       deleteRow("expenses", e.id).then(function () { closeModal(); toast("মুছে ফেলা হয়েছে"); refresh(); })
         .catch(errToast);
@@ -1251,10 +1363,11 @@
   }
   function viewReports() {
     var kinds = [
-      ["daily", "দৈনিক"], ["monthly", "মাসিক"], ["yearly", "বার্ষিক"],
-      ["season", "সিজনভিত্তিক"], ["service", "সেবাভিত্তিক"], ["due", "বকেয়া"],
+      ["daily", "দৈনিক"], ["weekly", "সাপ্তাহিক"], ["monthly", "মাসিক"], ["yearly", "বার্ষিক"],
+      ["season", "সিজনভিত্তিক"], ["service", "সেবাভিত্তিক"], ["due", "বকেয়া"], ["employee", "কর্মচারীভিত্তিক"],
     ];
     var html = '<div class="row"><h2 style="flex:1">📊 রিপোর্ট</h2>' +
+      '<button class="btn secondary" id="reportPdf">📄 PDF</button>' +
       '<button class="btn secondary" id="excelBtn">📥 Excel download</button></div>' +
       profitHtml() + calendarHtml() + "<div class=\"tabs\">" + kinds.map(function (k) {
       return '<button class="tab' + (state.reportKind === k[0] ? " active" : "") +
@@ -1290,17 +1403,33 @@
           return "<tr><td>" + esc(C.seasonLabel(sn)) + "</td><td>" + r.workCount + "</td><td>" +
             bn(r.totalBill) + "</td><td>" + bn(r.totalPaid) + "</td></tr>";
         }).join("") + "</table></div>";
+    } else if (kind === "employee") {
+      var erows = C.employeeReport(state.works, state.payments, state.expenses);
+      html += '<div class="card"><h3>কর্মচারীভিত্তিক রিপোর্ট</h3>' +
+        (erows.length ? "<table><tr><th>কর্মচারী</th><th>কাজ</th><th>বিল</th><th>জমা</th><th>খরচ</th></tr>" +
+          erows.map(function (r) { return "<tr><td>" + esc(r.email) + "</td><td>" + r.workCount +
+            "</td><td>" + bn(r.totalBill) + "</td><td>" + bn(r.totalPaid) + "</td><td>" + bn(r.totalExpense) + "</td></tr>"; }).join("") +
+          "</table>" : '<div class="empty">কোনো এন্ট্রি নেই</div>') +
+        '<p class="sub">created_by অনুযায়ী — পুরনো এন্ট্রিতে নাম না থাকলে (জানা নেই) দেখাবে।</p></div>';
     } else {
-      var isDaily = kind === "daily", isMonthly = kind === "monthly";
+      var isDaily = kind === "daily", isMonthly = kind === "monthly", isWeekly = kind === "weekly";
       var period = state.reportPeriod ||
-        (isDaily ? today() : isMonthly ? today().slice(0, 7) : today().slice(0, 4));
+        (isDaily || isWeekly ? today() : isMonthly ? today().slice(0, 7) : today().slice(0, 4));
+      var weekStart = "", weekEnd = "";
+      if (isWeekly) {
+        var base = new Date(period + "T00:00:00"); var dow = (base.getDay() + 6) % 7;
+        var mon = new Date(base); mon.setDate(base.getDate() - dow);
+        var sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+        weekStart = mon.toISOString().slice(0, 10); weekEnd = sun.toISOString().slice(0, 10);
+      }
       var r = C.reportTotals(state.works, state.payments, function (x) {
         var d = String(x.date || "");
-        return isDaily ? d === period : isMonthly ? d.slice(0, 7) === period : d.slice(0, 4) === period;
+        return isDaily ? d === period : isWeekly ? (d >= weekStart && d <= weekEnd)
+          : isMonthly ? d.slice(0, 7) === period : d.slice(0, 4) === period;
       });
       html += '<div class="card"><div class="row"><label class="field" style="flex:1"><span>' +
-        (isDaily ? "তারিখ" : isMonthly ? "মাস" : "বছর") + '</span><input id="repPeriod" type="' +
-        (isDaily ? "date" : isMonthly ? "month" : "number") + '" value="' + esc(period) + '"></label></div>' +
+        (isDaily ? "তারিখ" : isWeekly ? "সপ্তাহের যেকোনো তারিখ" : isMonthly ? "মাস" : "বছর") + '</span><input id="repPeriod" type="' +
+        (isDaily || isWeekly ? "date" : isMonthly ? "month" : "number") + '" value="' + esc(period) + '"></label></div>' +
         '<div class="kpis">' + kpi("কাজের সংখ্যা", r.workCount) + kpi("মোট বিল", bn(r.totalBill)) +
         kpi("মোট জমা", bn(r.totalPaid)) + kpi("বাকি", bn(r.dueFromWorks)) + "</div>" +
         (r.workCount === 0 ? '<div class="empty">এই সময়ে কোনো কাজ নেই — সব হিসাব ৳০</div>' : "") +
@@ -1308,6 +1437,11 @@
     }
     app.innerHTML = html;
     $("#excelBtn").onclick = downloadExcel;
+    $("#reportPdf").onclick = function () {
+      $("#printArea").innerHTML = '<div class="bill"><h2>' + esc(orgInfo().name) + " — রিপোর্ট</h2>" +
+        "<p>তারিখ: " + esc(fmtDate(today())) + "</p>" + profitHtml() + "</div>";
+      window.print();
+    };
     app.querySelectorAll("[data-kind]").forEach(function (b) {
       b.onclick = function () { state.reportKind = b.getAttribute("data-kind"); state.reportPeriod = ""; viewReports(); };
     });
@@ -1315,90 +1449,313 @@
     if (rp) rp.onchange = function () { state.reportPeriod = rp.value; viewReports(); };
   }
 
+  /* ---------- Settings: ১২ section ---------- */
+  function sInput(name, value, type, ph, dis) {
+    return '<input name="' + name + '" type="' + (type || "text") + '"' +
+      (type === "number" ? ' step="any" inputmode="decimal"' : "") + ' value="' +
+      esc(value == null ? "" : value) + '" placeholder="' + esc(ph || "") + '"' + (dis || "") + ">";
+  }
+  function sCheck(name, label, checked, dis) {
+    return '<label class="check-row"><input type="checkbox" name="' + name + '"' +
+      (checked ? " checked" : "") + (dis || "") + "> " + esc(label) + "</label>";
+  }
+  function sSection(id, title, body, open) {
+    return '<details class="card settings-sec" id="sec-' + id + '"' + (open ? " open" : "") +
+      "><summary>" + esc(title) + "</summary><div class=\"sec-body\">" + body + "</div></details>";
+  }
+  function saveAppSettings(next, msg) {
+    setAppSettings(next);
+    return saveSettings().then(function () {
+      logActivity("settings", msg || ""); toast("সংরক্ষণ হয়েছে"); render();
+    }).catch(errToast);
+  }
+  function splitList(v) {
+    return String(v || "").split(/[,،\n]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  function activityHtml(limit) {
+    var list = (state.activity || []).slice(0, limit || 30);
+    if (!list.length) return '<div class="empty">কোনো activity নেই (migration চালানোর পর থেকে জমবে)</div>';
+    return list.map(function (a) {
+      return '<div class="list-item"><div class="grow"><div class="title">' + esc(a.action || "") +
+        '</div><div class="sub">' + esc(a.email || "") + " • " +
+        esc(String(a.created_at || "").replace("T", " ").slice(0, 16)) +
+        (a.detail ? " • " + esc(a.detail) : "") + "</div></div></div>";
+    }).join("");
+  }
+  function membersHtml() {
+    if (!isAdmin()) return '<p class="sub">সদস্য ব্যবস্থাপনা Owner/Admin-এর জন্য।</p>';
+    return (state.members.length ? state.members.map(function (m) {
+      var role = C.normalizeRole(m.role) || m.role;
+      return '<div class="list-item"><div class="grow"><div class="title">' +
+        esc(m.name || m.email) + ' <span class="badge">' + esc(role) + "</span>" +
+        (m.is_active === false ? ' <span class="badge red">নিষ্ক্রিয়</span>' : ' <span class="badge">সক্রিয়</span>') +
+        '</div><div class="sub">' + esc(m.email) + "</div></div>" +
+        '<button class="btn small secondary" data-editmember="' + esc(m.email) + '">সম্পাদনা</button></div>';
+    }).join("") : '<div class="empty">এখনো কোনো সদস্য যোগ করা হয়নি।</div>') +
+      '<button class="btn addMemberBtn" style="margin-top:10px">➕ নতুন ইউজার তৈরি</button>';
+  }
   function viewSettings() {
-    var rates = state.settings.rates || {};
-    var html = "<h2>⚙️ সেটিংস</h2>";
+    var A = appSettings(), info = contactInfo();
+    var dis = canSettings() ? "" : " disabled";
+    var html = "<h2>⚙️ " + (prefs().lang === "en" ? "Settings (সেটিংস)" : "সেটিংস (Settings)") + "</h2>";
     if (!ONLINE) {
       html += '<div class="card"><h3>ডেমো মোডে ভূমিকা দেখুন</h3>' +
-        "<p>আসল সাইটে ভূমিকা Admin ইমেইল দিয়ে ঠিক করেন। এখানে শুধু design দেখার জন্য বদলানো যাচ্ছে।</p>" +
-        '<div class="tabs">' + ["Admin", "Editor", "Reader"].map(function (r) {
+        '<div class="tabs">' + ["Owner", "Admin", "Employee", "Reader"].map(function (r) {
           return '<button class="tab' + (state.demoRole === r ? " active" : "") +
             '" data-demorole="' + r + '">' + r + "</button>";
         }).join("") + "</div></div>";
     }
-    var info = contactInfo();
-    var dis = canEdit() ? "" : " disabled";
-    function cinput(name, value, type, ph) {
-      return '<input name="' + name + '" type="' + (type || "text") + '"' +
-      (type === "number" ? ' step="any" inputmode="decimal"' : "") + ' value="' +
-        esc(value == null ? "" : value) + '" placeholder="' + esc(ph || "") + '"' + dis + ">";
-    }
-    html += '<form class="card" id="settingsForm"><h3>যোগাযোগ তথ্য (Admin/Editor এডিট)</h3>' +
-      '<p class="sub">সবই ঐচ্ছিক — ফাঁকা রাখলে কার্ডের আগের তথ্যই দেখাবে। কোনো নির্দিষ্ট হার নেই — প্রত্যেক গ্রাহকের হার আলাদা।</p>' +
-      '<div class="form-grid">' +
-      field("WhatsApp নম্বর", cinput("contact_whatsapp", info.whatsapp, "tel", "01xxxxxxxxx")) +
-      field("Facebook লিংক", cinput("contact_facebook", info.facebook, "url", "https://www.facebook.com/...")) +
-      field("ঠিকানা", cinput("contact_address", info.address, "text", "ফাঁকা রাখা যাবে")) +
+    /* ১ Organization */
+    html += sSection("org", "১. প্রতিষ্ঠান সেটিংস (Organization Settings)",
+      '<form id="orgForm"><div class="form-grid">' +
+      field("প্রতিষ্ঠানের নাম", sInput("org_name", A.org.name, "text", "কৃষি সেবা", dis)) +
+      field("প্রতিষ্ঠানের স্লোগান", sInput("org_slogan", A.org.slogan, "text", "", dis)) +
+      field("মালিকের নাম", sInput("org_owner", A.org.owner, "text", "", dis)) +
+      field("প্রতিষ্ঠানের ঠিকানা", sInput("org_address", A.org.address || info.address, "text", "", dis)) +
+      field("মোবাইল নম্বর", sInput("org_mobile", A.org.mobile || (info.contacts[0] || {}).phone, "tel", "01xxxxxxxxx", dis)) +
+      field("ই-মেইল", sInput("org_email", A.org.email, "email", "", dis)) +
+      field("WhatsApp নম্বর", sInput("contact_whatsapp", info.whatsapp, "tel", "01xxxxxxxxx", dis)) +
+      field("Facebook লিংক", sInput("contact_facebook", info.facebook, "url", "", dis)) +
       "</div>" +
+      field("প্রতিষ্ঠানের লোগো (ঐচ্ছিক)", '<input type="file" id="orgLogo" accept="image/*"' + dis +
+        '><div id="orgLogoPreview">' + (A.org.logo ? '<img class="cust-photo big" src="' + esc(A.org.logo) + '">' : "") + "</div>") +
       info.contacts.map(function (c, i) {
-        return "<h4>যোগাযোগ " + (i + 1) + (i === 0 ? " (বুকিং কল এই নম্বরে যাবে)" : "") + '</h4><div class="form-grid">' +
-          field("নাম", cinput("contact_name_" + i, c.name)) +
-          field("মোবাইল নম্বর", cinput("contact_phone_" + i, c.phone, "tel", "01xxxxxxxxx")) +
-          field("চিহ্ন (bKash / WhatsApp)", cinput("contact_note_" + i, c.note, "text", "যেমন: bKash")) +
-          "</div>";
+        return "<h4>যোগাযোগ " + (i + 1) + (i === 0 ? " (বুকিং কল এই নম্বরে)" : "") + '</h4><div class="form-grid">' +
+          field("নাম", sInput("contact_name_" + i, c.name, "text", "", dis)) +
+          field("মোবাইল", sInput("contact_phone_" + i, c.phone, "tel", "", dis)) +
+          field("চিহ্ন (bKash/WhatsApp)", sInput("contact_note_" + i, c.note, "text", "", dis)) + "</div>";
       }).join("") +
-            "<h4>🗓️ মৌসুমের মাস (সাধারণ ধারণা, বদলানো যাবে)</h4>" +
-      C.SEASONS.map(function (sn) {
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : '<p class="sub">শুধু Owner/Admin এডিট করতে পারবেন।</p>') +
+      "</form>", true);
+    /* ২ User & Account */
+    html += sSection("users", "২. ইউজার ও অ্যাকাউন্ট (User & Account)",
+      '<div class="card"><h3>অ্যাডমিন প্রোফাইল</h3><p>' + esc(state.memberName || "—") +
+      " • " + esc(state.email || "—") + ' <span class="badge">' + esc(state.role || "") + "</span></p>" +
+      '<form id="profileForm"><div class="form-grid">' +
+      field("আমার নাম", sInput("my_name", state.memberName)) +
+      field("নতুন পাসওয়ার্ড (নিজের)", sInput("my_password", "", "password", "ফাঁকা রাখলে বদলাবে না")) +
+      '</div><button class="btn secondary" type="submit">প্রোফাইল সেভ</button></form>' +
+      '<p class="sub">অন্য ইউজারের পাসওয়ার্ড Owner/Admin সদস্য সম্পাদনা থেকে বসাতে পারবেন।</p></div>' +
+      "<h3>ইউজার তালিকা</h3>" + membersHtml() +
+      "<h3>লগইন হিস্টোরি / Activity</h3>" + (isAdmin() ? activityHtml(30) : '<p class="sub">Owner/Admin দেখতে পারবেন।</p>'));
+    /* ৩ Service */
+    html += sSection("services", "৩. সেবার সেটিংস (Service Settings)",
+      '<form id="svcForm"><p class="sub">ডিফল্ট হার শুধু তখনই বসবে যখন গ্রাহকের নিজের হার ফাঁকা — গ্রাহকের হারই আগে। বন্ধ সেবা সাধারণ পেজ ও এন্ট্রিতে দেখাবে না।</p>' +
+      C.SERVICES.map(function (sv) {
+        var c = svcCfg(sv.key);
+        return "<h4>" + sv.icon + " " + esc(sv.label) + '</h4><div class="form-grid">' +
+          field("সেবার নাম", sInput("svc_name_" + sv.key, c.label, "text", "", dis)) +
+          field("পরিমাপের একক", sInput("svc_unit_" + sv.key, c.unit, "text", "", dis)) +
+          field("প্রতি এককের ডিফল্ট মূল্য (৳)", sInput("svc_rate_" + sv.key, c.default_rate || "", "number", "ফাঁকা রাখা যাবে", dis)) +
+          "</div>" + sCheck("svc_on_" + sv.key, "সেবা চালু", c.enabled, dis);
+      }).join("") +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>");
+    /* ৪ Financial */
+    html += sSection("financial", "৪. আর্থিক সেটিংস (Financial Settings)",
+      '<form id="finForm"><div class="form-grid">' +
+      field("মুদ্রা চিহ্ন", sInput("currency", A.financial.currency, "text", "৳", dis)) +
+      field("ডিফল্ট ডিসকাউন্ট (%)", sInput("discount_percent", A.financial.discount_percent, "number", "0", dis)) +
+      field("ডিফল্ট ডিসকাউন্ট (টাকা)", sInput("discount_amount", A.financial.discount_amount, "number", "0", dis)) +
+      field("অগ্রিম পেমেন্ট নোট", sInput("advance_note", A.financial.advance_note, "text", "", dis)) +
+      field("বকেয়া হিসাব নোট", sInput("due_note", A.financial.due_note, "text", "", dis)) +
+      field("পেমেন্ট পদ্ধতি (কমা দিয়ে)", sInput("payment_methods", (A.financial.payment_methods || []).join(", "), "text", "নগদ, bKash, Nagad", dis)) +
+      field("আয় ক্যাটাগরি (কমা দিয়ে)", sInput("income_categories", (A.financial.income_categories || []).join(", "), "text", "", dis)) +
+      field("ব্যয় ক্যাটাগরি (কমা দিয়ে)", sInput("expense_categories", (A.financial.expense_categories || []).join(", "), "text", "", dis)) +
+      "</div><p class=\"sub\">বকেয়া = আগের বকেয়া + মোট বিল (ডিসকাউন্ট বাদে) − মোট জমা। অগ্রিম জমা উদ্বৃত্ত (সবুজ) হিসেবে দেখায়।</p>" +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>");
+    /* ৫ Memo */
+    html += sSection("memo", "৫. মেমো ও রসিদ (Memo & Receipt)",
+      '<form id="memoForm"><div class="form-grid">' +
+      field("মেমো ডিজাইন", '<select name="template"' + dis + ">" +
+        [["classic", "Classic (সবুজ)"], ["simple", "Simple (সাদা)"], ["bold", "Bold (বড় হরফ)"]].map(function (o) {
+          return '<option value="' + o[0] + '"' + (A.memo.template === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+        }).join("") + "</select>") +
+      field("মেমো নম্বর prefix", sInput("prefix", A.memo.prefix, "text", "KS-", dis)) +
+      field("পরের মেমো serial", sInput("next_serial", A.memo.next_serial, "number", "1", dis)) +
+      field("কপি লেবেল", '<select name="copy_label"' + dis + ">" +
+        ["কাস্টমার কপি", "অফিস কপি", ""].map(function (o) {
+          return '<option value="' + esc(o) + '"' + (A.memo.copy_label === o ? " selected" : "") + ">" + (o || "কোনোটাই নয়") + "</option>";
+        }).join("") + "</select>") +
+      field("প্রিন্ট নোট", sInput("print_note", A.memo.print_note, "text", "", dis)) +
+      "</div>" +
+      sCheck("show_logo", "মেমোতে প্রতিষ্ঠানের লোগো", A.memo.show_logo !== false, dis) +
+      sCheck("show_signature", "স্বাক্ষরের স্থান", A.memo.show_signature !== false, dis) +
+      '<p class="sub">পরের মেমো নং হবে: <b>' + esc(C.memoNumber(A.memo.prefix, A.memo.next_serial)) +
+      "</b> — প্রতিটি নতুন কাজে auto serial বাড়বে। প্রিন্ট: বিল → PDF/Print → Save as PDF।</p>" +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>");
+    /* ৬ Reports */
+    html += sSection("reports", "৬. রিপোর্ট সেটিংস (Report Settings)",
+      '<div class="tabs">' + [["daily","দৈনিক"],["weekly","সাপ্তাহিক"],["monthly","মাসিক"],["yearly","বার্ষিক"],
+        ["service","সেবাভিত্তিক আয়"],["due","বকেয়া"],["employee","কর্মচারীভিত্তিক"]].map(function (k) {
+          return '<button class="tab" data-reportkind="' + k[0] + '">' + k[1] + " রিপোর্ট</button>";
+        }).join("") + "</div>" +
+      '<div class="row"><button class="btn secondary" id="setExcel">📥 Excel Export</button>' +
+      '<button class="btn secondary" id="setReportPdf">📄 PDF Export</button></div>' +
+      "<h4>🗓️ মৌসুমের মাস</h4>" + C.SEASONS.map(function (sn) {
         var r = seasonMonths()[sn];
         function monthSel(name, val) {
           return '<select name="' + name + '"' + dis + ">" + BN_MONTHS.map(function (mn, i) {
-            return '<option value="' + (i+1) + '"' + (val === i+1 ? " selected" : "") + ">" + mn + "</option>";
+            return '<option value="' + (i + 1) + '"' + (val === i + 1 ? " selected" : "") + ">" + mn + "</option>";
           }).join("") + "</select>";
         }
-        return '<div class="form-grid">' + field(sn + " শুরু", monthSel("season_from_" + sn, r[0])) +
-          field(sn + " শেষ", monthSel("season_to_" + sn, r[1])) + "</div>";
+        return '<form class="season-month-form"><div class="form-grid">' +
+          field(sn + " শুরু", monthSel("season_from_" + sn, r[0])) +
+          field(sn + " শেষ", monthSel("season_to_" + sn, r[1])) + "</div></form>";
       }).join("") +
-      (canEdit() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' 
-                 : '<p class="sub">শুধু Admin/Editor এডিট করতে পারবেন।</p>') +
-      "</form>";
-
-    if (isAdmin()) {
-      html += '<div class="card"><h3>👥 Editor সদস্য (একাধিক যোগ করা যাবে)</h3>' +
-        "<p class=\"sub\">Admin ইমেইল দিয়ে একাধিক Editor যোগ করেন ও পাসওয়ার্ড বসান। Editor সব নিয়মিত কাজ এডিট করতে পারবেন। সাধারণ পেজে হিসাব দেখা যায় না — সব হিসাব শুধু Admin/Editor, আর গ্রাহক নিজের কোড দিয়ে শুধু নিজেরটা দেখবেন।</p>" +
-        (state.members.length ? state.members.map(function (m) {
-          return '<div class="list-item"><div class="grow"><div class="title">' +
-            esc(m.name || m.email) + ' <span class="badge">' + esc(m.role) + "</span>" +
-            (m.is_active === false ? ' <span class="badge red">বন্ধ</span>' : "") + "</div>" +
-            '<div class="sub">' + esc(m.email) + "</div></div>" +
-            '<button class="btn small secondary" data-editmember="' + esc(m.email) + '">সম্পাদনা</button></div>';
-        }).join("") : '<div class="empty">এখনো কোনো সদস্য যোগ করা হয়নি।</div>') +
-        '<button class="btn" id="addMember" style="margin-top:10px">➕ সদস্য যোগ করুন</button></div>';
-    }
+      (canSettings() ? '<button class="btn" id="saveSeasons">মৌসুম সংরক্ষণ করুন</button>' : ""));
+    /* ৭ Notifications */
+    var dueList = state.customers.map(function (c) {
+      return { c: c, due: C.customerTotals(c, state.works, state.payments).currentDue };
+    }).filter(function (x) { return x.due > 0; }).sort(function (a, b) { return b.due - a.due; });
+    var todayRep = C.reportTotals(state.works, state.payments, function (x) { return x.date === today(); });
+    html += sSection("notify", "৭. নোটিফিকেশন (Notifications)",
+      '<form id="notifyForm">' +
+      sCheck("new_work", "নতুন কাজের নোটিফিকেশন", A.notifications.new_work, dis) +
+      sCheck("payment", "পেমেন্ট নোটিফিকেশন", A.notifications.payment, dis) +
+      sCheck("due_reminder", "বকেয়া রিমাইন্ডার", A.notifications.due_reminder, dis) +
+      sCheck("daily_summary", "দৈনিক আয়ের সারাংশ", A.notifications.daily_summary, dis) +
+      sCheck("backup", "ব্যাকআপ নোটিফিকেশন", A.notifications.backup, dis) +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>" +
+      '<button class="btn secondary" id="browserNotify">🔔 Browser notification চালু করুন</button>' +
+      '<p class="sub">সীমা: server push নেই — app খোলা থাকলে browser notification আসবে, বাকিটা in-app তালিকায়।</p>' +
+      (A.notifications.daily_summary ? '<div class="card"><h3>আজকের সারাংশ</h3><p>কাজ ' + todayRep.workCount +
+        "টি • বিল " + bn(todayRep.totalBill) + " • জমা " + bn(todayRep.totalPaid) + "</p></div>" : "") +
+      (A.notifications.due_reminder ? "<h3>বকেয়া রিমাইন্ডার</h3>" + (dueList.length ? dueList.slice(0, 20).map(function (x) {
+        return '<div class="list-item due-row"><div class="grow"><div class="title">' + esc(x.c.name) +
+          '</div><div class="sub">' + esc(x.c.phone || "") + '</div></div><div class="amount due">' + bn(x.due) + "</div>" +
+          (x.c.phone ? '<a class="btn small" href="' + esc(telHref(x.c.phone)) + '">📞 কল</a>' : "") + "</div>";
+      }).join("") : '<div class="empty">কারো বকেয়া নেই 🎉</div>') : "") +
+      "<h3>সাম্প্রতিক activity</h3>" + (isAdmin() ? activityHtml(15) : '<p class="sub">Owner/Admin দেখতে পারবেন।</p>'));
+    /* ৮ Backup */
+    html += sSection("backup", "৮. ডাটা ও ব্যাকআপ (Data & Backup)",
+      "<p>Cloud Backup: হিসাব Supabase database-এ থাকে (Auto Sync " +
+      (navigator.onLine ? "চালু, internet আছে" : "offline — এন্ট্রি ফোনে জমা") +
+      ", ⏳ " + state.pending + "টি সেভ বাকি)।</p>" +
+      '<div class="row"><button class="btn" id="exportJson">⬇️ Manual Backup (JSON)</button>' +
+      '<button class="btn secondary" id="importJsonBtn">⬆️ Data Restore (JSON)</button>' +
+      '<input type="file" id="importJson" accept="application/json" hidden>' +
+      '<button class="btn secondary" id="backupExcel">📥 Data Export (Excel)</button></div>' +
+      '<form id="backupForm"><div class="form-grid">' +
+      field("Auto Backup reminder (দিন পরপর)", sInput("auto_days", A.backup.auto_reminder_days, "number", "7", dis)) +
+      "</div><p class=\"sub\">শেষ backup: " + esc(A.backup.last_backup_at || "কখনো নয়") +
+      "। Device: " + esc(navigator.userAgent.slice(0, 80)) + "</p>" +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>");
+    /* ৯ General */
+    var P = prefs();
+    html += sSection("general", "৯. সাধারণ সেটিংস (General Settings)",
+      '<form id="generalForm"><div class="form-grid">' +
+      field("ভাষা (Language)", '<select name="lang"><option value="bn"' + (P.lang === "bn" ? " selected" : "") +
+        '>বাংলা</option><option value="en"' + (P.lang === "en" ? " selected" : "") + ">English</option></select>") +
+      field("তারিখের ফরম্যাট", '<select name="dateFormat">' +
+        [["dmy", "দিন/মাস/বছর"], ["ymd", "বছর-মাস-দিন"], ["mdy", "মাস/দিন/বছর"]].map(function (o) {
+          return '<option value="' + o[0] + '"' + (P.dateFormat === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+        }).join("") + "</select>") +
+      field("ফন্ট সাইজ", '<select name="fontScale">' +
+        [["small", "ছোট"], ["normal", "সাধারণ"], ["large", "বড়"]].map(function (o) {
+          return '<option value="' + o[0] + '"' + (P.fontScale === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+        }).join("") + "</select>") +
+      field("অ্যাপের থিম রং", '<input type="color" name="theme" value="' + esc(P.theme || "#14532d") + '">') +
+      "</div>" + sCheck("dark", "Dark Mode (Light বন্ধ)", P.dark) +
+      '<p class="sub">অ্যাপের সংস্করণ: ' + APP_VERSION + " • এই সেটিংস এই ফোনেই থাকে।</p>" +
+      '<button class="btn" type="submit">সংরক্ষণ করুন</button></form>');
+    /* ১০ Security */
+    html += sSection("security", "১০. নিরাপত্তা (Security)",
+      '<form id="pinForm"><div class="form-grid">' +
+      field("PIN Lock (৪-৬ সংখ্যা)", sInput("pin", "", "password", P.pinHash ? "PIN চালু আছে — বদলাতে নতুন লিখুন" : "ফাঁকা রাখলে PIN নেই")) +
+      "</div><div class=\"row\"><button class=\"btn secondary\" type=\"submit\">PIN সেভ</button>" +
+      (P.pinHash ? '<button class="btn ghost" type="button" id="pinOff">PIN বন্ধ করুন</button>' : "") + "</div></form>" +
+      '<p class="sub">Password Protection: login পাসওয়ার্ড Supabase Auth-এ থাকে, এখানে কখনো দেখা যায় না।</p>' +
+      '<div class="row"><button class="btn secondary" id="bioBtn">👆 Biometric Lock (ফিঙ্গারপ্রিন্ট/Face)</button>' +
+      '<button class="btn ghost" id="logoutAll">সব device থেকে লগআউট</button></div>' +
+      '<p class="sub" id="bioNote">' + (window.PublicKeyCredential
+        ? "এই device-এ WebAuthn আছে — PIN-এর বদলে ফিঙ্গারপ্রিন্টে unlock করা যাবে (শুধু এই ফোনে)।"
+        : "এই browser-এ biometric (WebAuthn) নেই — PIN ব্যবহার করুন।") + "</p>" +
+      "<h3>Session</h3><p>" + esc(state.email || "—") + " • " + esc(state.role || "") +
+      " • এই device</p><h3>Activity Log</h3>" +
+      (isAdmin() ? activityHtml(30) : '<p class="sub">Owner/Admin দেখতে পারবেন।</p>') +
+      '<p class="sub">Data Recovery: ৮ নম্বর section থেকে JSON Restore করুন।</p>');
+    /* ১১ Permissions */
+    html += sSection("perms", "১১. অনুমতি ব্যবস্থাপনা (Role & Permission)",
+      "<table><tr><th>অনুমতি</th><th>Owner</th><th>Admin</th><th>Employee</th></tr>" +
+      [["সব সেটিংস", "✓", "✓", "—"], ["সদস্য পরিচালনা", "✓", "✓", "—"],
+       ["হিসাব দেখা", "✓", "✓", "অনুমতি অনুযায়ী"], ["হিসাব সম্পাদনা/এন্ট্রি", "✓", "✓", "শুধু নির্ধারিত সেবা"],
+       ["তথ্য মুছে ফেলা", "✓", "অনুমতি অনুযায়ী", "অনুমতি অনুযায়ী"],
+       ["রিপোর্ট", "✓", "✓", "অনুমতি অনুযায়ী"]].map(function (r) {
+        return "<tr>" + r.map(function (c) { return "<td>" + esc(c) + "</td>"; }).join("") + "</tr>";
+      }).join("") + "</table>" +
+      "<h3>ইউজারভিত্তিক অনুমতি</h3>" + membersHtml() +
+      '<p class="sub">সেবাভিত্তিক অনুমতি, হিসাব দেখা/সম্পাদনা/মুছে ফেলা — সদস্য সম্পাদনায় বসানো যায়।</p>');
+    /* ১২ About */
+    html += sSection("about", "১২. অ্যাপ সম্পর্কিত (About App)",
+      "<p><b>" + esc(A.org.name) + "</b> • সংস্করণ " + APP_VERSION + "</p>" +
+      '<form id="aboutForm"><div class="form-grid">' +
+      field("ডেভেলপারের তথ্য", sInput("developer", A.about.developer, "text", "", dis)) +
+      field("Contact Support", sInput("support", A.about.support || (info.contacts[0] || {}).phone, "text", "", dis)) +
+      "</div>" +
+      field("Privacy Policy", '<textarea name="privacy" rows="3"' + dis + ">" + esc(A.about.privacy || "") + "</textarea>") +
+      field("Terms & Conditions", '<textarea name="terms" rows="3"' + dis + ">" + esc(A.about.terms || "") + "</textarea>") +
+      (canSettings() ? '<button class="btn" type="submit">সংরক্ষণ করুন</button>' : "") + "</form>" +
+      '<div class="row"><button class="btn secondary" id="privacyBtn">Privacy Policy পড়ুন</button>' +
+      '<button class="btn secondary" id="termsBtn">Terms পড়ুন</button></div>');
     app.innerHTML = html;
+    bindSettings(A);
+  }
+  function bindSettings(A) {
     app.querySelectorAll("[data-demorole]").forEach(function (b) {
       b.onclick = function () { state.demoRole = b.getAttribute("data-demorole"); refresh(); };
     });
-    $("#settingsForm").onsubmit = function (e) {
-      e.preventDefault();
-      if (!guardEdit()) return;
-      var d = formData(e.target);
+    var orgLogoData = A.org.logo || "";
+    var logoInput = $("#orgLogo");
+    if (logoInput) logoInput.onchange = function () {
+      var file = logoInput.files && logoInput.files[0]; if (!file) return;
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        var max = 320, scale = Math.min(1, max / Math.max(img.width, img.height));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale); canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        orgLogoData = canvas.toDataURL("image/jpeg", 0.8);
+        $("#orgLogoPreview").innerHTML = '<img class="cust-photo big" src="' + orgLogoData + '">';
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    };
+    $("#orgForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.org = { name: clean(d.org_name) || "কৃষি সেবা", slogan: clean(d.org_slogan),
+        owner: clean(d.org_owner), address: clean(d.org_address), mobile: clean(d.org_mobile),
+        email: clean(d.org_email), logo: orgLogoData };
       var contacts = [0, 1, 2, 3].map(function (i) {
         return { name: clean(d["contact_name_" + i]), phone: clean(d["contact_phone_" + i]),
                  note: clean(d["contact_note_" + i]) };
       });
       state.settings.contact = { whatsapp: clean(d.contact_whatsapp),
-        facebook: clean(d.contact_facebook), address: clean(d.contact_address), contacts: contacts };
-      state.settings.address = clean(d.contact_address);
-      state.settings.season_months = {};
-      C.SEASONS.forEach(function (sn) {
-        state.settings.season_months[sn] = [parseInt(d["season_from_" + sn], 10) || 1,
-                                            parseInt(d["season_to_" + sn], 10) || 12];
-      });
+        facebook: clean(d.contact_facebook), address: clean(d.org_address), contacts: contacts };
+      state.settings.address = clean(d.org_address);
       state.settings.phone = contacts[0].phone;
-      saveSettings().then(function () { toast("সংরক্ষণ হয়েছে"); render(); }).catch(errToast);
+      saveAppSettings(next, "organization");
     };
-    if (isAdmin()) {
-      $("#addMember").onclick = function () { memberModal(null); };
+    $("#profileForm").onsubmit = function (e) {
+      e.preventDefault();
+      var d = formData(e.target);
+      var jobs = [];
+      if (ONLINE && clean(d.my_name) && isAdmin())
+        jobs.push(rpc("upsert_member", { p_email: state.email, p_name: clean(d.my_name),
+          p_role: state.role, p_permissions: state.permissions || {} }).catch(function () {
+          return rpc("upsert_member", { p_email: state.email, p_name: clean(d.my_name),
+            p_role: state.role === "Owner" ? "Admin" : state.role === "Admin" ? "Editor" : "Reader" });
+        }));
+      if (ONLINE && d.my_password)
+        jobs.push(api("/auth/v1/user", { method: "PUT", body: { password: d.my_password } }));
+      state.memberName = clean(d.my_name) || state.memberName;
+      Promise.all(jobs).then(function () { toast("প্রোফাইল সেভ হয়েছে"); logActivity("profile", ""); refresh(); })
+        .catch(errToast);
+    };
+    function bindMembers() {
+      app.querySelectorAll(".addMemberBtn").forEach(function (add) {
+        add.onclick = function () { memberModal(null); };
+      });
       app.querySelectorAll("[data-editmember]").forEach(function (b) {
         b.onclick = function () {
           var m = state.members.filter(function (x) { return x.email === b.getAttribute("data-editmember"); })[0];
@@ -1406,7 +1763,224 @@
         };
       });
     }
+    bindMembers();
+    $("#svcForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings(); next.services = {};
+      C.SERVICES.forEach(function (sv) {
+        next.services[sv.key] = { name: clean(d["svc_name_" + sv.key]), unit: clean(d["svc_unit_" + sv.key]),
+          default_rate: C.num(d["svc_rate_" + sv.key]), enabled: !!d["svc_on_" + sv.key] };
+      });
+      saveAppSettings(next, "services");
+    };
+    $("#finForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.financial = { currency: clean(d.currency) || "৳",
+        discount_percent: C.num(d.discount_percent), discount_amount: C.num(d.discount_amount),
+        advance_note: clean(d.advance_note), due_note: clean(d.due_note),
+        payment_methods: splitList(d.payment_methods), income_categories: splitList(d.income_categories),
+        expense_categories: splitList(d.expense_categories) };
+      saveAppSettings(next, "financial");
+    };
+    $("#memoForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.memo = { template: d.template, prefix: clean(d.prefix) || "KS-",
+        next_serial: Math.max(1, Math.floor(C.num(d.next_serial)) || 1),
+        copy_label: d.copy_label, print_note: clean(d.print_note),
+        show_logo: !!d.show_logo, show_signature: !!d.show_signature };
+      saveAppSettings(next, "memo");
+    };
+    app.querySelectorAll("[data-reportkind]").forEach(function (b) {
+      b.onclick = function () {
+        if (!canReports()) { toast("রিপোর্ট দেখার অনুমতি নেই"); return; }
+        state.reportKind = b.getAttribute("data-reportkind"); state.tab = "reports"; render();
+      };
+    });
+    $("#setExcel").onclick = downloadExcel;
+    $("#setReportPdf").onclick = function () {
+      $("#printArea").innerHTML = '<div class="bill"><h2>' + esc(orgInfo().name) +
+        " — রিপোর্ট</h2>" + profitHtml() + contactBlockHtml() + signatureHtml() + "</div>";
+      window.print();
+    };
+    var ss = $("#saveSeasons");
+    if (ss) ss.onclick = function () {
+      state.settings.season_months = {};
+      C.SEASONS.forEach(function (sn) {
+        var f = document.querySelector('[name="season_from_' + sn + '"]');
+        var t2 = document.querySelector('[name="season_to_' + sn + '"]');
+        state.settings.season_months[sn] = [parseInt(f && f.value, 10) || 1, parseInt(t2 && t2.value, 10) || 12];
+      });
+      saveSettings().then(function () { toast("সংরক্ষণ হয়েছে"); render(); }).catch(errToast);
+    };
+    $("#notifyForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.notifications = { new_work: !!d.new_work, payment: !!d.payment,
+        due_reminder: !!d.due_reminder, daily_summary: !!d.daily_summary, backup: !!d.backup };
+      saveAppSettings(next, "notifications");
+    };
+    $("#browserNotify").onclick = function () {
+      if (!("Notification" in window)) { toast("এই browser-এ notification নেই"); return; }
+      Notification.requestPermission().then(function (p) {
+        toast(p === "granted" ? "Browser notification চালু হয়েছে" : "অনুমতি পাওয়া যায়নি");
+        if (p === "granted") notifyBrowser(orgInfo().name, "Notification চালু হয়েছে");
+      });
+    };
+    $("#exportJson").onclick = function () {
+      var data = { app: "krishi-seba", version: APP_VERSION, exported_at: new Date().toISOString(),
+        customers: state.customers, works: state.works, payments: state.payments,
+        expenses: state.expenses, settings: state.settings };
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "krishi-seba-backup-" + today() + ".json";
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      if (canSettings()) {
+        var next = appSettings(); next.backup.last_backup_at = today();
+        setAppSettings(next); saveSettings().catch(function () {});
+      }
+      logActivity("backup_export", "");
+      toast("Backup download হচ্ছে");
+    };
+    $("#importJsonBtn").onclick = function () { $("#importJson").click(); };
+    $("#importJson").onchange = function () {
+      var file = this.files && this.files[0]; if (!file) return;
+      if (!canSettings()) { toast("Restore করার অনুমতি নেই"); return; }
+      file.text().then(function (txt) {
+        var data = JSON.parse(txt);
+        if (!confirm("Backup থেকে restore করলে একই id-র তথ্য বদলে যাবে। নিশ্চিত?")) return;
+        var chain = Promise.resolve();
+        [["customers", data.customers], ["works", data.works],
+         ["payments", data.payments], ["expenses", data.expenses]].forEach(function (pair) {
+          (pair[1] || []).forEach(function (row) {
+            chain = chain.then(function () { return saveRow(pair[0], row).catch(function () {}); });
+          });
+        });
+        return chain.then(function () {
+          if (data.settings) { state.settings = data.settings; return saveSettings().catch(function () {}); }
+        }).then(function () { logActivity("backup_restore", ""); toast("Restore শেষ"); refresh(); });
+      }).catch(errToast);
+    };
+    $("#backupExcel").onclick = downloadExcel;
+    $("#backupForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.backup.auto_reminder_days = Math.max(0, Math.floor(C.num(d.auto_days)));
+      saveAppSettings(next, "backup");
+    };
+    $("#generalForm").onsubmit = function (e) {
+      e.preventDefault();
+      var d = formData(e.target);
+      savePrefs({ lang: d.lang, dateFormat: d.dateFormat, fontScale: d.fontScale,
+        theme: d.theme, dark: !!d.dark });
+      toast("সংরক্ষণ হয়েছে"); render();
+    };
+    $("#pinForm").onsubmit = function (e) {
+      e.preventDefault();
+      var pin = clean(formData(e.target).pin);
+      if (!pin) { toast("PIN লিখুন অথবা বন্ধ করুন"); return; }
+      hashPin(pin).then(function (h) {
+        savePrefs({ pinHash: h });
+        try { sessionStorage.setItem("krishi-pin-ok", "1"); } catch (err) {}
+        toast("PIN চালু হয়েছে"); render();
+      });
+    };
+    var pinOff = $("#pinOff");
+    if (pinOff) pinOff.onclick = function () { savePrefs({ pinHash: "", webauthnId: "" }); toast("PIN বন্ধ হয়েছে"); render(); };
+    $("#bioBtn").onclick = setupBiometric;
+    $("#logoutAll").onclick = function () {
+      if (!ONLINE) { logout(); return; }
+      api("/auth/v1/logout?scope=global", { method: "POST" }).catch(function () {})
+        .then(function () { logout(); });
+    };
+    $("#aboutForm").onsubmit = function (e) {
+      e.preventDefault(); if (!canSettings()) return;
+      var d = formData(e.target), next = appSettings();
+      next.about = { developer: clean(d.developer), support: clean(d.support),
+        privacy: clean(d.privacy), terms: clean(d.terms) };
+      saveAppSettings(next, "about");
+    };
+    $("#privacyBtn").onclick = function () {
+      modal("<h2>Privacy Policy</h2><p>" + esc(appSettings().about.privacy ||
+        "গ্রাহকের হিসাব শুধু Owner/Admin/অনুমোদিত কর্মচারী ও গ্রাহক নিজের কোডে দেখতে পারেন। সাধারণ পেজে কোনো হিসাব দেখা যায় না।") +
+        '</p><div class="row"><button class="btn" id="closeM">বন্ধ করুন</button></div>');
+      $("#closeM").onclick = closeModal;
+    };
+    $("#termsBtn").onclick = function () {
+      modal("<h2>Terms & Conditions</h2><p>" + esc(appSettings().about.terms ||
+        "সেবার হার গ্রাহক অনুযায়ী আলাদা হতে পারে। বিল ও বকেয়া মেমো অনুযায়ী প্রযোজ্য।") +
+        '</p><div class="row"><button class="btn" id="closeM">বন্ধ করুন</button></div>');
+      $("#closeM").onclick = closeModal;
+    };
   }
+  function hashPin(pin) {
+    if (window.crypto && crypto.subtle) {
+      return crypto.subtle.digest("SHA-256", new TextEncoder().encode("krishi:" + pin))
+        .then(function (buf) {
+          return Array.from(new Uint8Array(buf)).map(function (b) {
+            return b.toString(16).padStart(2, "0"); }).join("");
+        });
+    }
+    return Promise.resolve("plain:" + pin.split("").reverse().join(""));
+  }
+  function setupBiometric() {
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      toast("এই browser-এ biometric নেই — PIN ব্যবহার করুন"); return;
+    }
+    var challenge = new Uint8Array(32); crypto.getRandomValues(challenge);
+    navigator.credentials.create({ publicKey: {
+      challenge: challenge,
+      rp: { name: orgInfo().name },
+      user: { id: new TextEncoder().encode(state.email || "krishi-user"),
+        name: state.email || "krishi-user", displayName: state.memberName || "কৃষি সেবা" },
+      pubKeyCredParams: [{ type: "publicKey", alg: -7 }, { type: "publicKey", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+      timeout: 60000,
+    } }).then(function (cred) {
+      var id = btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(cred.rawId))));
+      savePrefs({ webauthnId: id });
+      toast("Biometric চালু হয়েছে — PIN lock-এ ফিঙ্গারপ্রিন্ট চলবে");
+      render();
+    }).catch(function () { toast("Biometric চালু করা যায়নি — PIN ব্যবহার করুন"); });
+  }
+  function pinGate() {
+    var P = prefs();
+    if (!P.pinHash || !state.role) return false;
+    try { if (sessionStorage.getItem("krishi-pin-ok")) return false; } catch (e) {}
+    app.innerHTML = '<div class="card" style="text-align:center"><div style="font-size:48px">🔒</div>' +
+      "<h2>PIN দিয়ে খুলুন</h2>" +
+      '<form id="pinUnlock"><input type="password" inputmode="numeric" id="pinInput" ' +
+      'class="search big-search" placeholder="PIN" autocomplete="off">' +
+      '<button class="btn big" type="submit">খুলুন</button></form>' +
+      (P.webauthnId && window.PublicKeyCredential
+        ? '<button class="btn big secondary" id="bioUnlock" style="margin-top:10px">👆 ফিঙ্গারপ্রিন্ট দিয়ে খুলুন</button>' : "") +
+      "</div>";
+    $("#pinUnlock").onsubmit = function (e) {
+      e.preventDefault();
+      hashPin(clean($("#pinInput").value)).then(function (h) {
+        if (h === P.pinHash) {
+          try { sessionStorage.setItem("krishi-pin-ok", "1"); } catch (err) {}
+          render();
+        } else toast("PIN ভুল হয়েছে");
+      });
+    };
+    var bu = $("#bioUnlock");
+    if (bu) bu.onclick = function () {
+      var challenge = new Uint8Array(32); crypto.getRandomValues(challenge);
+      var raw = Uint8Array.from(atob(P.webauthnId), function (c) { return c.charCodeAt(0); });
+      navigator.credentials.get({ publicKey: { challenge: challenge,
+        allowCredentials: [{ type: "publicKey", id: raw }], userVerification: "required", timeout: 60000 } })
+        .then(function () {
+          try { sessionStorage.setItem("krishi-pin-ok", "1"); } catch (err) {}
+          render();
+        }).catch(function () { toast("Biometric মেলেনি — PIN দিন"); });
+    };
+    return true;
+  }
+
 
   /* ---------- Forms (কোনোটাই mandatory নয়) ---------- */
   function customerModal(c) {
@@ -1472,6 +2046,9 @@
       '<form id="payForm"><div class="form-grid">' +
       field("জমার পরিমাণ (৳)", input("amount", "", "number", "0")) +
       field("তারিখ", input("date", today(), "date")) +
+      field("পেমেন্ট পদ্ধতি", '<select name="payment_method"><option value="">—</option>' +
+        (appSettings().financial.payment_methods || []).map(function (m) {
+          return "<option>" + esc(m) + "</option>"; }).join("") + "</select>") +
       "</div>" + field("নোট", input("note", "", "text", "যেমন: বিকাশে দিয়েছেন")) +
       '<div class="row"><button class="btn" type="submit">জমা সেভ করুন</button>' +
       '<button class="btn ghost" type="button" id="cancelM">বাতিল</button></div></form>');
@@ -1494,7 +2071,9 @@
         return '<option value="' + esc(c.id) + '"' +
           (c.id === w.customer_id ? " selected" : "") + ">" + esc(c.name) + "</option>";
       }).join("");
-    var svcOptions = C.SERVICES.map(function (s) {
+    var svcOptions = enabledServices().filter(function (s) {
+      return state.role !== "Employee" || allowedService(s.key) || s.key === w.service;
+    }).map(function (s) {
       return '<option value="' + s.key + '"' + (s.key === w.service ? " selected" : "") +
         ">" + s.icon + " " + esc(s.label) + " (" + esc(s.unit) + ")</option>";
     }).join("");
@@ -1520,12 +2099,17 @@
       '<div class="form-grid">' +
       field("হার / দাম (৳)", input("rate", w.rate, "number", "গ্রাহকের হার বসবে, বদলানো যাবে")) +
       field("জমা দেওয়া হয়েছে (৳)", input("paid", w.paid, "number", "0")) +
+      field("ডিসকাউন্ট (%)", input("discount_percent", w.discount_percent != null ? w.discount_percent : (isNew ? appSettings().financial.discount_percent : ""), "number", "0")) +
+      field("ডিসকাউন্ট (টাকা)", input("discount_amount", w.discount_amount != null ? w.discount_amount : (isNew ? appSettings().financial.discount_amount : ""), "number", "0")) +
+      field("পেমেন্ট পদ্ধতি", '<select name="payment_method"><option value="">—</option>' +
+        (appSettings().financial.payment_methods || []).map(function (m) {
+          return '<option' + (m === w.payment_method ? " selected" : "") + ">" + esc(m) + "</option>"; }).join("") + "</select>") +
       "</div>" +
       '<div class="auto-box" id="billAuto"></div>' +
       field("নোট", '<textarea name="note" rows="2" placeholder="যেমন: জমি কাদাযুক্ত ছিল / ডিজেল কৃষকের / বাকি টাকা ঈদের পরে দেবে">' +
         esc(w.note || "") + "</textarea>") +
       '<div class="row"><button class="btn" type="submit">কাজ সেভ করুন</button>' +
-      (!isNew ? '<button class="btn red" type="button" id="delWork">মুছে ফেলুন</button>' : "") +
+      (!isNew && canDelete() ? '<button class="btn red" type="button" id="delWork">মুছে ফেলুন</button>' : "") +
       '<button class="btn ghost" type="button" id="cancelM">বাতিল</button></div></form>');
 
     var plots = (w.plots && w.plots.length ? w.plots : [{ gonda: "", chash: "" }])
@@ -1557,7 +2141,9 @@
       if (!d.rate) {
         var cust = state.customers.filter(function (x) { return x.id === d.customer_id; })[0];
         if (cust && cust.rates && cust.rates[d.service]) d.rate = cust.rates[d.service];
+        else if (svcCfg(d.service).default_rate) d.rate = svcCfg(d.service).default_rate;
       }
+      if (!d.unit) d.unit = svcCfg(d.service).unit;
       return C.normalizeWork(d, today());
     }
     function autoCalc() {
@@ -1574,7 +2160,7 @@
     $("#svcSelect").onchange = autoCalc;
     $("#workForm").addEventListener("input", autoCalc);
     $("#cancelM").onclick = closeModal;
-    if (!isNew) $("#delWork").onclick = function () {
+    if (!isNew && canDelete() && $("#delWork")) $("#delWork").onclick = function () {
       if (!confirm("এই কাজটি মুছে যাবে। নিশ্চিত?")) return;
       deleteRow("works", w.id).then(function () { closeModal(); toast("মুছে ফেলা হয়েছে"); refresh(); })
         .catch(errToast);
@@ -1582,8 +2168,16 @@
     $("#workForm").onsubmit = function (e) {
       e.preventDefault();
       var row = currentWork();
-      if (!isNew) row.id = w.id;
+      if (!isNew) { row.id = w.id; row.memo_no = w.memo_no || row.memo_no; row.created_by = w.created_by || row.created_by; }
+      else {
+        var memoCfg = appSettings().memo;
+        row.memo_no = C.memoNumber(memoCfg.prefix, memoCfg.next_serial);
+      }
       saveRow("works", row).then(function () {
+        if (isNew && canSettings()) {
+          var next = appSettings(); next.memo.next_serial = C.num(next.memo.next_serial) + 1;
+          setAppSettings(next); saveSettings().catch(function () {});
+        }
         closeModal(); toast("কাজ সেভ হয়েছে — বিল " + bn(row.bill)); refresh();
       }).catch(errToast);
     };
@@ -1596,12 +2190,25 @@
       '<form id="memberForm"><div class="form-grid">' +
       field("ইমেইল", input("email", m.email, "email", "name@example.com")) +
       field("নাম", input("name", m.name)) +
-      field("ভূমিকা", '<select name="role">' +
-        ["Editor", "Admin"].map(function (r) {
-          return '<option' + (r === (m.role || "Editor") ? " selected" : "") + ">" + r + "</option>";
+      field("ভূমিকা", '<select name="role" id="memberRole">' +
+        ["Employee", "Admin", "Owner"].map(function (r) {
+          return '<option' + (r === (C.normalizeRole(m.role) || "Employee") ? " selected" : "") + ">" + r + "</option>";
         }).join("") + "</select>") +
-      field("পাসওয়ার্ড (Admin বসাবেন)", input("password", "", "text", "ফাঁকা রাখলে বদলাবে না")) +
+      field("পাসওয়ার্ড (Owner/Admin বসাবেন)", input("password", "", "text", "ফাঁকা রাখলে বদলাবে না")) +
       "</div>" +
+      (function () {
+        var mp = C.permissionsFor(m.role || "Employee", m.permissions);
+        return "<h3>অনুমতি (Employee-র জন্য)</h3>" +
+          C.SERVICES.map(function (sv) {
+            return sCheck("perm_svc_" + sv.key, sv.icon + " " + svcCfg(sv.key).label + " সেবা",
+              mp.services.indexOf(sv.key) >= 0);
+          }).join("") +
+          sCheck("perm_view", "হিসাব দেখার অনুমতি", mp.can_view_accounts) +
+          sCheck("perm_edit", "হিসাব সম্পাদনা/এন্ট্রি", mp.can_edit) +
+          sCheck("perm_delete", "তথ্য মুছে ফেলার অনুমতি", mp.can_delete) +
+          sCheck("perm_reports", "রিপোর্ট দেখা", mp.can_reports) +
+          sCheck("perm_settings", "সেটিংস বদলানো", mp.can_settings);
+      })() +
       '<div class="row"><button class="btn" type="submit">সেভ করুন</button>' +
       (m.email ? '<button class="btn secondary" type="button" id="toggleMember">' +
         (m.is_active === false ? "চালু করুন" : "বন্ধ করুন") + "</button>" +
@@ -1629,15 +2236,31 @@
   function saveMember(d) {
     var email = String(d.email || "").trim().toLowerCase();
     if (!email) return Promise.reject(new Error("সদস্যের ইমেইল লাগবে (লগইনের জন্য)"));
+    var role = C.normalizeRole(d.role) || "Employee";
+    var permissions = {
+      services: C.SERVICES.filter(function (sv) { return d["perm_svc_" + sv.key]; })
+        .map(function (sv) { return sv.key; }),
+      can_view_accounts: !!d.perm_view, can_edit: d.perm_edit !== undefined ? !!d.perm_edit : true,
+      can_delete: !!d.perm_delete, can_reports: !!d.perm_reports, can_settings: !!d.perm_settings,
+      can_members: role !== "Employee",
+    };
     if (!ONLINE) {
       var i = state.members.findIndex(function (x) { return x.email === email; });
-      var row = { email: email, name: d.name || "", role: d.role || "Editor", is_active: true };
+      var row = { email: email, name: d.name || "", role: role, is_active: true, permissions: permissions };
       if (i >= 0) state.members[i] = Object.assign({}, state.members[i], row);
       else state.members.push(row);
       demoSave(); return Promise.resolve();
     }
-    return rpc("upsert_member", { p_email: email, p_name: d.name || "", p_role: d.role || "Editor" })
+    return rpc("upsert_member", { p_email: email, p_name: d.name || "", p_role: role,
+        p_permissions: permissions })
+      .catch(function (e) {
+        // migration-এর আগে: পুরনো role নামে পাঠাও (Employee তখন Reader)
+        if (!/upsert_member|p_permissions|bad_role|function/i.test(String(e.message || e))) throw e;
+        var legacy = role === "Owner" ? "Admin" : role === "Admin" ? "Editor" : "Reader";
+        return rpc("upsert_member", { p_email: email, p_name: d.name || "", p_role: legacy });
+      })
       .then(function () {
+        logActivity("member_save", email + " " + role);
         if (!d.password) return null;
         /* Admin-এর বসানো পাসওয়ার্ড Edge Function দিয়ে Auth-এ যায়;
            service_role key কখনো browser-এ আসে না। */
@@ -1674,10 +2297,18 @@
         detail + (w.note ? "<br>নোট: " + esc(w.note) : "") + "</td><td>" + bn(w.rate) +
         "</td><td>" + bn(C.workBill(w)) + "</td></tr>";
     }).join("");
-    return '<div class="bill"><div class="bill-head">' +
-      '<img src="assets/logo.jpeg" alt="কৃষি সেবা">' + photoHtml(customer, "cust-photo big") +
-      "<div><div class=\"brand-name\">কৃষি সেবা</div>" +
-      '<div class="brand-tag">আধুনিক কৃষির বিশ্বস্ত সঙ্গী</div>' +
+    var memoCfg2 = appSettings().memo, org2 = orgInfo();
+    var gross = works.reduce(function (a, w) { return a + C.grossBill(w); }, 0);
+    var disc = C.round2(gross - works.reduce(function (a, w) { return a + C.workBill(w); }, 0));
+    var memoNos = works.map(function (w) { return w.memo_no; }).filter(Boolean);
+    return '<div class="bill memo-' + esc(memoCfg2.template || "classic") + '"><div class="bill-head">' +
+      (memoCfg2.show_logo !== false ? '<img src="' + esc(org2.logo || "assets/logo.jpeg") + '" alt="লোগো">' : "") +
+      photoHtml(customer, "cust-photo big") +
+      "<div><div class=\"brand-name\">" + esc(org2.name) + "</div>" +
+      '<div class="brand-tag">' + esc(org2.slogan) + "</div>" +
+      (org2.owner ? "<div>মালিক: " + esc(org2.owner) + "</div>" : "") +
+      (memoNos.length ? "<div>মেমো নং: " + esc(memoNos.join(", ")) + "</div>" : "") +
+      (memoCfg2.copy_label ? '<div class="badge">' + esc(memoCfg2.copy_label) + "</div>" : "") +
       (function () { var ci = contactInfo(); return "" +
         (ci.contacts[0].phone ? "<div>📞 " + esc(ci.contacts[0].phone) + "</div>" : "") +
         (ci.whatsapp ? "<div>WhatsApp: " + esc(ci.whatsapp) + "</div>" : "") +
@@ -1690,6 +2321,8 @@
       "<table><tr><th>তারিখ</th><th>সেবা ও বিবরণ</th><th>হার</th><th>বিল</th></tr>" +
       (rows || '<tr><td colspan="4">কোনো কাজ নেই</td></tr>') + "</table>" +
       "<table>" +
+      (disc > 0 ? "<tr><td>মোট (ডিসকাউন্টের আগে)</td><td>" + bn(gross) + "</td></tr>" +
+        "<tr><td>ডিসকাউন্ট</td><td>−" + bn(disc) + "</td></tr>" : "") +
       "<tr><td>মোট বিল</td><td>" + bn(t.totalBill) + "</td></tr>" +
       "<tr><td>আগের বকেয়া</td><td>" + bn(t.openingDue) + "</td></tr>" +
       "<tr><td>মোট জমা</td><td>" + bn(t.totalPaid) + "</td></tr>" +
@@ -1724,7 +2357,7 @@
   /* ---------- Login ---------- */
   function loginModal() {
     modal("<h2>লগইন</h2>" +
-      '<p class="sub">শুধু Admin-এর যোগ করা Editor/Admin লগইন করবেন। গ্রাহক কোড দিয়ে নিজের হিসাব দেখবেন, login লাগবে না। এখানে নতুন অ্যাকাউন্ট খোলা (sign-up) নেই।</p>' +
+      '<p class="sub">শুধু Owner/Admin-এর যোগ করা ইউজার লগইন করবেন। গ্রাহক কোড দিয়ে নিজের হিসাব দেখবেন, login লাগবে না। এখানে নতুন অ্যাকাউন্ট খোলা (sign-up) নেই।</p>' +
       '<form id="loginForm">' +
       field("ইমেইল", input("email", "", "email")) +
       field("পাসওয়ার্ড", input("password", "", "password")) +
@@ -1739,7 +2372,7 @@
       }).then(function (s) {
         localStorage.setItem("krishi-seba-session", JSON.stringify(s));
         closeModal();
-        return refresh();
+        return refresh().then(function () { logActivity("login", state.role || ""); });
       }).then(function () {
         toast(state.role ? "লগইন হয়েছে — " + state.role : "আপনার ইমেইল সদস্য তালিকায় নেই, Admin-কে বলুন");
       }).catch(errToast);
@@ -1747,6 +2380,7 @@
   }
   function logout() {
     localStorage.removeItem("krishi-seba-session");
+    try { sessionStorage.removeItem("krishi-pin-ok"); } catch (e) {}
     try { localStorage.removeItem(CACHE_KEY); } catch (e) {}
     state.cacheAt = 0;
     state.role = null; state.email = ""; state.customers = []; state.works = []; state.payments = []; state.expenses = [];
@@ -1786,7 +2420,14 @@
       '<div class="empty">লোড হচ্ছে…</div></div>';
   }
   function render() {
+    applyPrefs();
     document.body.classList.toggle("big-font", !!state.bigFont);
+    var brandName = document.querySelector(".brand-name");
+    var brandTag = document.querySelector(".brand-tag");
+    var logoImg = document.querySelector(".topbar .logo");
+    if (brandName) brandName.textContent = orgInfo().name;
+    if (brandTag) brandTag.textContent = orgInfo().slogan;
+    if (logoImg && orgInfo().logo) logoImg.src = orgInfo().logo;
     var banner = $("#modeBanner");
     state.pending = ONLINE ? getQueue().length : 0;
     var cacheTime = state.cacheAt
@@ -1812,7 +2453,7 @@
       '<button class="btn small secondary" id="bigFontBtn" aria-pressed="' + !!state.bigFont + '">অ+ বড় হরফ</button>' +
       (!isStandalone() ? '<button class="btn small secondary" id="installBtn">📱 App install করুন</button>' : "") +
       (state.pending ? '<span class="badge gold">⏳ ' + state.pending + "টি সেভ বাকি</span>" : "") +
-      (canEdit() ? '<span class="badge">' + esc(state.role) + "</span>" : "") +
+      (state.role ? '<span class="badge">' + esc(state.role) + "</span>" : "") +
       (loggedIn ? '<button class="btn small ghost" id="logoutBtn">লগআউট</button>'
                 : ONLINE ? '<button class="btn small" id="loginBtn">লগইন</button>' : "");
     $("#bigFontBtn").onclick = function () {
@@ -1825,15 +2466,26 @@
     var lo = $("#logoutBtn"); if (lo) lo.onclick = logout;
 
     var nav = $("#bottomNav");
-    nav.hidden = !canEdit();
+    nav.hidden = !state.role;
+    var navIcons = { home: "🏠", customers: "👨‍🌾", works: "🚜", expenses: "💸", reports: "📊", settings: "⚙️" };
     nav.querySelectorAll(".navbtn").forEach(function (b) {
-      b.classList.toggle("active", b.getAttribute("data-tab") === state.tab);
-      b.onclick = function () { state.tab = b.getAttribute("data-tab"); render(); };
+      var tab = b.getAttribute("data-tab");
+      b.innerHTML = "<span>" + navIcons[tab] + "</span>" + esc(t(tab));
+      var visible = tab === "home" || tab === "works" || tab === "settings" ||
+        (tab === "customers" && (canViewAccounts() || state.role === "Employee")) ||
+        (tab === "expenses" && canViewAccounts()) ||
+        (tab === "reports" && canReports());
+      b.style.display = visible ? "" : "none";
+      b.classList.toggle("active", tab === state.tab);
+      b.onclick = function () { state.tab = tab; render(); };
     });
 
     if (!state.loaded) { app.innerHTML = skeletonHtml(); return; }
     if (state.customerView || state.customerNotFound) { viewCustomerScoped(); return; }
-    if (!canEdit()) { viewPublic(); return; }
+    if (!state.role) { viewPublic(); return; }
+    if (pinGate()) return;
+    if (state.tab === "expenses" && !canViewAccounts()) state.tab = "home";
+    if (state.tab === "reports" && !canReports()) state.tab = "home";
     if (state.tab === "customers") viewCustomers();
     else if (state.tab === "works") viewWorks();
     else if (state.tab === "expenses") viewExpenses();

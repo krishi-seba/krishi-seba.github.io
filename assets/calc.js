@@ -36,13 +36,66 @@
   }
 
   /* একটি কাজের বিল */
-  function workBill(work) {
+  function grossBill(work) {
     if (!work) return 0;
     var rate = num(work.rate);
-    if (work.service === "tractor") {
-      return round2(tractorTotals(work.plots).totalChash * rate);
-    }
+    if (work.service === "tractor") return round2(tractorTotals(work.plots).totalChash * rate);
     return round2(num(work.qty) * rate);
+  }
+  /* ডিসকাউন্ট: % + নির্দিষ্ট টাকা, মোট বিলের বেশি নয় */
+  function applyDiscount(gross, pct, amount) {
+    gross = Math.max(0, num(gross));
+    var d = round2(gross * Math.min(100, Math.max(0, num(pct))) / 100 + Math.max(0, num(amount)));
+    d = Math.min(gross, d);
+    return { gross: round2(gross), discount: d, net: round2(gross - d) };
+  }
+  function workBill(work) {
+    if (!work) return 0;
+    return applyDiscount(grossBill(work), work.discount_percent, work.discount_amount).net;
+  }
+  function memoNumber(prefix, serial) {
+    var n = Math.max(0, Math.floor(num(serial)));
+    return String(prefix || "KS-") + String(n).padStart(4, "0");
+  }
+  /* Roles: পুরনো Admin→Owner, Editor→Admin; নতুন Owner/Admin/Employee */
+  function normalizeRole(role) {
+    if (role === "Admin") return "Owner";
+    if (role === "Editor") return "Admin";
+    return ["Owner","Admin","Employee"].indexOf(role) >= 0 ? role : null;
+  }
+  function defaultPermissions(role) {
+    role = normalizeRole(role);
+    if (role === "Owner" || role === "Admin")
+      return { services: SERVICES.map(function(x){return x.key;}), can_view_accounts: true, can_edit: true, can_delete: role === "Owner", can_reports: true, can_settings: true, can_members: true };
+    if (role === "Employee")
+      return { services: [], can_view_accounts: false, can_edit: true, can_delete: false, can_reports: false, can_settings: false, can_members: false };
+    return { services: [], can_view_accounts: false, can_edit: false, can_delete: false, can_reports: false, can_settings: false, can_members: false };
+  }
+  function permissionsFor(role, perms) {
+    var d = defaultPermissions(role), p = (perms && typeof perms === "object") ? perms : {};
+    if (normalizeRole(role) === "Owner") return d; // Owner সবসময় পূর্ণ
+    return {
+      services: Array.isArray(p.services) ? p.services.filter(function(k){return SERVICES.some(function(x){return x.key===k;});}) : d.services,
+      can_view_accounts: p.can_view_accounts == null ? d.can_view_accounts : !!p.can_view_accounts,
+      can_edit: p.can_edit == null ? d.can_edit : !!p.can_edit,
+      can_delete: p.can_delete == null ? d.can_delete : !!p.can_delete,
+      can_reports: p.can_reports == null ? d.can_reports : !!p.can_reports,
+      can_settings: p.can_settings == null ? d.can_settings : !!p.can_settings,
+      can_members: p.can_members == null ? d.can_members : !!p.can_members,
+    };
+  }
+  function canService(role, perms, service) {
+    var r = normalizeRole(role); if (!r) return false;
+    if (r === "Owner" || r === "Admin") return true;
+    return permissionsFor(r, perms).services.indexOf(service) >= 0;
+  }
+  function employeeReport(works, payments, expenses) {
+    var map = {};
+    function row(email){ email = String(email||"").trim() || "(জানা নেই)"; if(!map[email]) map[email]={email:email,workCount:0,totalBill:0,totalPaid:0,totalExpense:0}; return map[email]; }
+    (works||[]).forEach(function(w){var r=row(w.created_by);r.workCount++;r.totalBill=round2(r.totalBill+workBill(w));r.totalPaid=round2(r.totalPaid+num(w.paid));});
+    (payments||[]).forEach(function(x){var r=row(x.created_by);r.totalPaid=round2(r.totalPaid+num(x.amount));});
+    (expenses||[]).forEach(function(x){var r=row(x.created_by);r.totalExpense=round2(r.totalExpense+num(x.amount));});
+    return Object.keys(map).sort().map(function(k){return map[k];});
   }
 
   function workQtyLabel(work) {
@@ -139,6 +192,11 @@
       plots: plots,
       rate: round2(num(input.rate)),
       paid: round2(num(input.paid)),
+      discount_percent: Math.min(100, Math.max(0, num(input.discount_percent))),
+      discount_amount: Math.max(0, round2(num(input.discount_amount))),
+      payment_method: String(input.payment_method || "").trim(),
+      memo_no: String(input.memo_no || "").trim(),
+      created_by: String(input.created_by || "").trim(),
       note: String(input.note || "").trim(),
     };
     work.bill = workBill(work);
@@ -150,6 +208,8 @@
       customer_id: input.customer_id || null,
       date: input.date || today || new Date().toISOString().slice(0, 10),
       amount: round2(num(input.amount)),
+      payment_method: String(input.payment_method || "").trim(),
+      created_by: String(input.created_by || "").trim(),
       note: String(input.note || "").trim(),
     };
   }
@@ -162,6 +222,8 @@
       amount: round2(num(input.amount)),
       season: String(input.season || "").trim(),
       service: SERVICES.some(function (x) { return x.key === input.service; }) ? input.service : "",
+      payment_method: String(input.payment_method || "").trim(),
+      created_by: String(input.created_by || "").trim(),
       note: String(input.note || "").trim(),
     };
   }
@@ -289,7 +351,9 @@
     expenseTotals: expenseTotals, seasonTotals: seasonTotals,
     seasonLabel: seasonLabel, machineLabel: machineLabel,
     seasonBreakdown: seasonBreakdown, machineTotals: machineTotals,
-    reportTotals: reportTotals,
+    reportTotals: reportTotals, grossBill: grossBill, applyDiscount: applyDiscount,
+    memoNumber: memoNumber, normalizeRole: normalizeRole, defaultPermissions: defaultPermissions,
+    permissionsFor: permissionsFor, canService: canService, employeeReport: employeeReport,
     isNetworkError: isNetworkError, enqueue: enqueue,
   };
 });

@@ -167,3 +167,23 @@ input,select,textarea{min-height:48px}
 /* offline / install */
 .mode-banner .btn{min-height:36px;margin-left:8px}
 .qr-box svg{border:1px solid var(--line);border-radius:12px;padding:6px;background:#fff}
+
+/* --- Settings ১২ section + roles --- */
+.settings-sec{padding:0;overflow:hidden}
+.settings-sec>summary{cursor:pointer;font-weight:700;font-size:18px;color:var(--green);padding:16px;min-height:56px;list-style:none}
+.settings-sec>summary::-webkit-details-marker{display:none}
+.settings-sec>summary::after{content:"▾";float:right}
+.settings-sec[open]>summary::after{content:"▴"}
+.settings-sec .sec-body{padding:0 16px 16px}
+.check-row{display:flex;align-items:center;gap:10px;min-height:48px;font-weight:600;cursor:pointer}
+.check-row input{width:22px;height:22px;min-height:22px}
+body.font-small{font-size:14px} body.font-large{font-size:19px}
+body.dark{--bg:#101613;--card:#1a211c;--ink:#e8f0ea;--muted:#a7b8ad;--line:#2c3a30;--green-soft:#1d3325;--red-soft:#3a1d1d}
+body.dark .topbar,body.dark .bottomnav,body.dark .sticky-bar,body.dark .modal{background:#161d18;color:var(--ink)}
+body.dark .field input,body.dark .field select,body.dark .field textarea,body.dark .search,body.dark .tab{background:#1a211c;color:var(--ink)}
+body.dark .btn.secondary{background:#1a211c}
+body.dark .bill{background:#fff;color:#1c2420}
+.bill.memo-simple{border:1px solid #999;border-radius:4px}
+.bill.memo-bold{border-width:4px;font-size:18px}
+.bill.memo-bold .brand-name{font-size:32px}
+@media print{.bill{color:#000;background:#fff}}
