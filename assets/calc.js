@@ -112,6 +112,12 @@
       opening_due: round2(num(input.opening_due)),
       note: String(input.note || "").trim(),
       rates: (input.rates && typeof input.rates === "object") ? input.rates : {},
+      photo: String(input.photo || ""),
+      land_info: (input.land_info && typeof input.land_info === "object") ? {
+        total_gonda: round2(num(input.land_info.total_gonda)),
+        location: String(input.land_info.location || "").trim(),
+        crop: String(input.land_info.crop || "").trim(),
+      } : { total_gonda: 0, location: "", crop: "" },
     };
   }
   function normalizeWork(input, today) {
@@ -155,8 +161,40 @@
       category: String(input.category || "").trim() || "অন্যান্য",
       amount: round2(num(input.amount)),
       season: String(input.season || "").trim(),
+      service: SERVICES.some(function (x) { return x.key === input.service; }) ? input.service : "",
       note: String(input.note || "").trim(),
     };
+  }
+  function seasonLabel(v) { return String(v || "").trim() || "সিজন দেওয়া নেই"; }
+  function machineLabel(v) {
+    var s = SERVICES.filter(function (x) { return x.key === v; })[0];
+    return s ? s.label : "যন্ত্র নির্দিষ্ট নয়";
+  }
+  /* সিজনভিত্তিক আলাদা হিসাব (ফাঁকা সিজনসহ সবই দেখা যায়) */
+  function seasonBreakdown(customer, works, payments) {
+    var cid = customer && customer.id;
+    var keys = SEASONS.concat([""]);
+    (works || []).forEach(function (w) {
+      if (w.customer_id === cid && keys.indexOf(w.season || "") < 0) keys.push(w.season);
+    });
+    return keys.map(function (sn) {
+      var t = seasonTotals(customer, works, payments, sn === "" ? "__none__" : sn);
+      return { season: sn, label: seasonLabel(sn), workCount: t.works.length,
+        totalBill: t.totalBill, totalPaid: t.totalPaid, currentDue: t.currentDue };
+    }).filter(function (r) { return r.workCount > 0 || SEASONS.indexOf(r.season) >= 0; });
+  }
+  /* যন্ত্রভিত্তিক খরচ ও লাভ: সেবার আদায় − সেই যন্ত্রের খরচ */
+  function machineTotals(expenses, works) {
+    return SERVICES.map(function (sv) { return sv.key; }).concat([""]).map(function (key) {
+      var ex = (expenses || []).filter(function (e) { return (e.service || "") === key; });
+      var wk = (works || []).filter(function (w) { return w.service === key; });
+      var expense = round2(ex.reduce(function (a, e) { return a + num(e.amount); }, 0));
+      var income = round2(wk.reduce(function (a, w) { return a + num(w.paid); }, 0));
+      var bill = round2(wk.reduce(function (a, w) { return a + workBill(w); }, 0));
+      return { service: key, label: machineLabel(key), expenseCount: ex.length,
+        totalExpense: expense, totalBill: bill, totalPaid: income,
+        profit: round2(income - expense) };
+    });
   }
 
   /* খরচ ও লাভ-লোকসান: লাভ = মোট আদায় (জমা) − মোট খরচ */
@@ -183,7 +221,7 @@
     }
     var cid = customer && customer.id;
     var myWorks = (works || []).filter(function (w) {
-      return w.customer_id === cid && w.season === season;
+      return w.customer_id === cid && (season === "__none__" ? !(w.season || "") : w.season === season);
     });
     var t = customerTotals({ id: cid, opening_due: 0 }, myWorks, []);
     t.season = season;
@@ -213,6 +251,8 @@
     normalizeCustomer: normalizeCustomer, normalizeWork: normalizeWork,
     normalizePayment: normalizePayment, normalizeExpense: normalizeExpense,
     expenseTotals: expenseTotals, seasonTotals: seasonTotals,
+    seasonLabel: seasonLabel, machineLabel: machineLabel,
+    seasonBreakdown: seasonBreakdown, machineTotals: machineTotals,
     reportTotals: reportTotals,
   };
 });
